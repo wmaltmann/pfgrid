@@ -1,0 +1,435 @@
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { extname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer as createViteServer } from 'vite'
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+const dataDirectory = join(root, 'data')
+const storePath = join(dataDirectory, 'sessions.json')
+const temporaryStorePath = join(dataDirectory, 'sessions.json.tmp')
+const distDirectory = join(root, 'dist')
+const isProduction = process.argv.includes('--production')
+const host = process.env.HOST || '127.0.0.1'
+const port = Number(process.env.PORT || (isProduction ? 4173 : 5173))
+const cellSizes = new Set([8, 10, 16, 20, 40, 80])
+const displayObjectStyles = new Set(['fill', 'outline'])
+const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Cone', 'Line'])
+const objectSizes = new Set(['S/M', 'L', 'XL', 'XXL'])
+const burstCorners = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
+const directions = new Set(['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'])
+const coneDirectionCorners = {
+  north: ['top-left', 'top-right'],
+  'north-east': ['top-right'],
+  east: ['top-right', 'bottom-right'],
+  'south-east': ['bottom-right'],
+  south: ['bottom-right', 'bottom-left'],
+  'south-west': ['bottom-left'],
+  west: ['bottom-left', 'top-left'],
+  'north-west': ['top-left'],
+}
+const maxRequestBytes = 1024 * 1024
+const contentTypes = new Map([
+  ['.css', 'text/css; charset=utf-8'],
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+])
+
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(`Invalid PORT: ${process.env.PORT}`)
+}
+
+function createSession(name) {
+  return {
+    id: randomUUID(),
+    name,
+    cellSize: 40,
+    items: [{ id: 'grid', name: 'Grid', type: 'grid' }],
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+function normalizeItems(items) {
+  return items.map((item) => item && item.type === 'object' && item.areaEffect === 'Code'
+    ? { ...item, areaEffect: 'Cone' }
+    : item)
+}
+
+function httpError(statusCode, message) {
+  const error = new Error(message)
+  error.statusCode = statusCode
+  return error
+}
+
+function sendJson(response, statusCode, value) {
+  response.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  })
+  response.end(JSON.stringify(value))
+}
+
+async function loadStore() {
+  try {
+    const stored = JSON.parse(await readFile(storePath, 'utf8'))
+    if (Array.isArray(stored)) {
+      return { sessions: stored, displaySessionId: stored[0]?.id ?? null }
+    }
+    if (
+      !stored || !Array.isArray(stored.sessions)
+      || (stored.sessions.length > 0 && !stored.sessions.some((session) => session.id === stored.displaySessionId))
+    ) throw new Error('Session store has an invalid display session')
+    return stored
+  } catch (error) {
+    if (error.code === 'ENOENT') return { sessions: [], displaySessionId: null }
+    throw error
+  }
+}
+
+let { sessions, displaySessionId } = await loadStore()
+let writeQueue = Promise.resolve()
+const displayClients = new Set()
+
+function displaySession() {
+  const session = sessions.find((entry) => entry.id === displaySessionId)
+  if (!session) throw httpError(500, 'Display session not found')
+  return session
+}
+
+function sendDisplaySession(response, session) {
+  response.write(`data: ${JSON.stringify(session)}\n\n`)
+}
+
+async function persistSessions(nextSessions, nextDisplaySessionId) {
+  await mkdir(dataDirectory, { recursive: true })
+  await writeFile(temporaryStorePath, JSON.stringify({ sessions: nextSessions, displaySessionId: nextDisplaySessionId }, null, 2), 'utf8')
+  await rename(temporaryStorePath, storePath)
+}
+
+function updateSessions(update) {
+  const operation = writeQueue.then(async () => {
+    const { nextSessions, nextDisplaySessionId = displaySessionId, result } = update(sessions, displaySessionId)
+    await persistSessions(nextSessions, nextDisplaySessionId)
+    const previousDisplay = displaySession()
+    sessions = nextSessions
+    displaySessionId = nextDisplaySessionId
+    const activeSession = displaySession()
+    if (activeSession !== previousDisplay) {
+      for (const client of displayClients) sendDisplaySession(client, activeSession)
+    }
+    return result
+  })
+  writeQueue = operation.then(() => undefined, () => undefined)
+  return operation
+}
+
+if (sessions.length === 0) {
+  sessions = [createSession('Default session')]
+  displaySessionId = sessions[0].id
+  await persistSessions(sessions, displaySessionId)
+} else if (sessions.some((session) => Array.isArray(session.items)
+  && session.items.some((item) => item && item.type === 'object' && item.areaEffect === 'Code'))) {
+  sessions = sessions.map((session) => Array.isArray(session.items)
+    ? { ...session, items: normalizeItems(session.items) }
+    : session)
+  await persistSessions(sessions, displaySessionId)
+}
+
+async function readJsonBody(request) {
+  const chunks = []
+  let totalBytes = 0
+  for await (const chunk of request) {
+    totalBytes += chunk.length
+    if (totalBytes > maxRequestBytes) throw httpError(413, 'Request body is too large')
+    chunks.push(chunk)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    throw httpError(400, 'Request body must be valid JSON')
+  }
+}
+
+function isValidSessionState(value) {
+  if (
+    !value
+    || typeof value.name !== 'string'
+    || value.name.trim().length === 0
+    || value.name.length > 80
+    || !cellSizes.has(value.cellSize)
+    || (value.displayObjectStyle !== undefined && !displayObjectStyles.has(value.displayObjectStyle))
+    || !Array.isArray(value.items)
+  ) return false
+  const columns = 1280 / value.cellSize
+  const rows = 720 / value.cellSize
+  const ids = new Set()
+  let gridCount = 0
+
+  for (const item of value.items) {
+    if (!item || typeof item.id !== 'string' || typeof item.name !== 'string') return false
+    if (item.name.length === 0 || item.name.length > 80 || ids.has(item.id)) return false
+    ids.add(item.id)
+
+    if (item.type === 'grid') {
+      if (item.id !== 'grid' || item.name !== 'Grid') return false
+      gridCount += 1
+      continue
+    }
+
+    if (
+      item.type !== 'object'
+      || !/^#[0-9a-f]{6}$/i.test(item.color)
+      || (item.visible !== undefined && typeof item.visible !== 'boolean')
+      || (item.distance !== undefined && (
+        typeof item.distance !== 'number'
+        || !Number.isFinite(item.distance)
+        || item.distance < 5
+        || item.distance % 5 !== 0
+      ))
+      || (item.areaEffect !== undefined && !areaEffects.has(item.areaEffect))
+      || (item.size !== undefined && !objectSizes.has(item.size))
+      || (item.burstCorner !== undefined && !burstCorners.has(item.burstCorner))
+      || (item.coneDirection !== undefined && !directions.has(item.coneDirection))
+      || (item.lineDirection !== undefined && !directions.has(item.lineDirection))
+      || (item.lineAngle !== undefined && (
+        typeof item.lineAngle !== 'number'
+        || !Number.isFinite(item.lineAngle)
+        || item.lineAngle < 0
+        || item.lineAngle >= 360
+      ))
+      || (item.coneCorner !== undefined && (
+        !burstCorners.has(item.coneCorner)
+        || !coneDirectionCorners[item.coneDirection ?? 'north']?.includes(item.coneCorner)
+      ))
+    ) return false
+    if (item.position !== null && (
+      !item.position
+      || !Number.isInteger(item.position.column)
+      || !Number.isInteger(item.position.row)
+      || item.position.column < 0
+      || item.position.column >= columns
+      || item.position.row < 0
+      || item.position.row >= rows
+    )) return false
+  }
+
+  return gridCount === 1
+}
+
+async function handleApiRequest(request, response, url) {
+  if (url.pathname === '/api/display-events') {
+    if (request.method !== 'GET') {
+      response.setHeader('Allow', 'GET')
+      sendJson(response, 405, { error: 'Method not allowed' })
+      return
+    }
+    const session = displaySession()
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    displayClients.add(response)
+    sendDisplaySession(response, session)
+    const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 20000)
+    response.on('close', () => {
+      clearInterval(heartbeat)
+      displayClients.delete(response)
+    })
+    return
+  }
+
+  if (url.pathname === '/api/display-session') {
+    if (request.method === 'GET') {
+      sendJson(response, 200, displaySession())
+      return
+    }
+    if (request.method === 'PUT') {
+      const body = await readJsonBody(request)
+      if (!body || typeof body.id !== 'string') throw httpError(400, 'Session ID is required')
+      const session = await updateSessions((currentSessions) => {
+        const selected = currentSessions.find((entry) => entry.id === body.id)
+        if (!selected) throw httpError(404, 'Session not found')
+        return { nextSessions: currentSessions, nextDisplaySessionId: selected.id, result: selected }
+      })
+      sendJson(response, 200, session)
+      return
+    }
+    response.setHeader('Allow', 'GET, PUT')
+    sendJson(response, 405, { error: 'Method not allowed' })
+    return
+  }
+
+  if (url.pathname === '/api/sessions' && request.method === 'GET') {
+    sendJson(response, 200, sessions.map(({ id, name, updatedAt }) => ({ id, name, updatedAt })))
+    return
+  }
+
+  if (url.pathname === '/api/sessions' && request.method === 'POST') {
+    const session = await updateSessions((currentSessions) => {
+      let number = currentSessions.length + 1
+      let name = `Session ${number}`
+      while (currentSessions.some((entry) => entry.name === name)) {
+        number += 1
+        name = `Session ${number}`
+      }
+      const created = createSession(name)
+      return { nextSessions: [...currentSessions, created], result: created }
+    })
+    sendJson(response, 201, session)
+    return
+  }
+
+  const match = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
+  if (!match) {
+    sendJson(response, 404, { error: 'Session endpoint not found' })
+    return
+  }
+
+  const sessionId = decodeURIComponent(match[1])
+  if (request.method === 'GET') {
+    const session = sessions.find((entry) => entry.id === sessionId)
+    if (!session) throw httpError(404, 'Session not found')
+    sendJson(response, 200, session)
+    return
+  }
+
+  if (request.method === 'PUT') {
+    const state = await readJsonBody(request)
+    if (state && Array.isArray(state.items)) state.items = normalizeItems(state.items)
+    if (!isValidSessionState(state)) {
+      sendJson(response, 400, { error: 'Session data is invalid' })
+      return
+    }
+    const session = await updateSessions((currentSessions) => {
+      const sessionIndex = currentSessions.findIndex((entry) => entry.id === sessionId)
+      if (sessionIndex === -1) throw httpError(404, 'Session not found')
+      const updated = {
+        ...currentSessions[sessionIndex],
+        name: state.name.trim(),
+        cellSize: state.cellSize,
+        displayObjectStyle: state.displayObjectStyle ?? currentSessions[sessionIndex].displayObjectStyle,
+        items: state.items,
+        updatedAt: new Date().toISOString(),
+      }
+      const nextSessions = currentSessions.slice()
+      nextSessions[sessionIndex] = updated
+      return { nextSessions, result: updated }
+    })
+    sendJson(response, 200, session)
+    return
+  }
+
+  if (request.method === 'DELETE') {
+    const result = await updateSessions((currentSessions, currentDisplaySessionId) => {
+      if (!currentSessions.some((entry) => entry.id === sessionId)) throw httpError(404, 'Session not found')
+      const nextSessions = currentSessions.filter((entry) => entry.id !== sessionId)
+      if (nextSessions.length === 0) nextSessions.push(createSession('Default session'))
+      const nextDisplaySessionId = currentDisplaySessionId === sessionId ? nextSessions[0].id : currentDisplaySessionId
+      return {
+        nextSessions,
+        nextDisplaySessionId,
+        result: {
+          sessions: nextSessions.map(({ id, name, updatedAt }) => ({ id, name, updatedAt })),
+          session: nextSessions[0],
+          displaySessionId: nextDisplaySessionId,
+        },
+      }
+    })
+    sendJson(response, 200, result)
+    return
+  }
+
+  response.setHeader('Allow', 'GET, PUT, DELETE')
+  sendJson(response, 405, { error: 'Method not allowed' })
+}
+
+async function serveProductionFile(request, response, url) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    sendJson(response, 405, { error: 'Method not allowed' })
+    return
+  }
+
+  let pathname
+  try {
+    pathname = decodeURIComponent(url.pathname)
+  } catch {
+    sendJson(response, 400, { error: 'Invalid URL path' })
+    return
+  }
+
+  const filePath = resolve(distDirectory, `.${pathname}`)
+  const relativePath = relative(distDirectory, filePath)
+  if (relativePath.startsWith(`..${sep}`) || relativePath === '..') {
+    sendJson(response, 403, { error: 'Invalid file path' })
+    return
+  }
+
+  let content
+  let servedPath = filePath
+  try {
+    const fileStat = await stat(servedPath)
+    if (fileStat.isDirectory()) servedPath = join(servedPath, 'index.html')
+    content = await readFile(servedPath)
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+    if (extname(pathname) && !/^\/editor\/[^/]+\/?$/.test(url.pathname)) {
+      sendJson(response, 404, { error: 'File not found' })
+      return
+    }
+    servedPath = join(distDirectory, 'index.html')
+    content = await readFile(servedPath)
+  }
+
+  response.writeHead(200, {
+    'Content-Type': contentTypes.get(extname(servedPath)) || 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+  })
+  response.end(request.method === 'HEAD' ? undefined : content)
+}
+
+let vite
+const server = createServer((request, response) => {
+  let url
+  try {
+    url = new URL(request.url || '/', `http://${host}`)
+  } catch {
+    sendJson(response, 400, { error: 'Invalid request URL' })
+    return
+  }
+
+  if (url.pathname.startsWith('/api/')) {
+    void handleApiRequest(request, response, url).catch((error) => {
+      if (!response.headersSent) {
+        sendJson(response, error.statusCode || 500, { error: error.message || 'Internal server error' })
+      }
+      if (!error.statusCode || error.statusCode >= 500) console.error(error)
+    })
+    return
+  }
+
+  if (vite) {
+    vite.middlewares(request, response)
+    return
+  }
+
+  void serveProductionFile(request, response, url).catch((error) => {
+    console.error(error)
+    if (!response.headersSent) sendJson(response, 500, { error: 'Unable to serve requested file' })
+  })
+})
+
+if (!isProduction) {
+  vite = await createViteServer({
+    server: { middlewareMode: true, hmr: { server } },
+    appType: 'spa',
+  })
+}
+
+server.listen(port, host, () => {
+  console.log(`pfGRID ${isProduction ? 'preview' : 'development'} server: http://${host}:${port}`)
+})
