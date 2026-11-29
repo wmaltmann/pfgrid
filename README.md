@@ -104,6 +104,36 @@ npm run build
 npm run preview
 ```
 
+### Raspberry Pi 3B+ (Raspberry Pi OS Trixie)
+
+From your existing clone on the Pi, run as your normal user (not root):
+
+```sh
+cd ~/pfgrid
+bash setup-pi.sh
+```
+
+Use your actual clone path if it differs from `~/pfgrid`. The installer requires
+internet access and sudo. It installs a private Node.js runtime, installs
+dependencies, builds pfGRID, and enables a systemd service that starts at boot.
+It supports 32-bit armhf and 64-bit arm64. Running it again rebuilds the same
+installation, briefly stopping its service. `npm ci` replaces `node_modules`;
+existing session data is retained. If a rebuild fails, inspect the error and
+restart with `sudo systemctl start pfgrid`.
+
+On the Pi, open `http://localhost:4173/` for the display or
+`http://localhost:4173/editor` for the editor. The service listens only on
+localhost. To use it from another computer, open an SSH tunnel:
+
+```sh
+ssh -L 4174:127.0.0.1:4173 PI_USER@PI_IP
+```
+
+Keep the SSH connection open and visit `http://localhost:4174/editor` on that
+computer. Localhost is important: creating objects requires a secure browser
+context. The app has no authentication, so do not expose it directly to
+untrusted networks. View service logs with `journalctl -u pfgrid -n 50`.
+
 The server stores sessions in `data/sessions.json`, creating that file and a
 default session on first start. Keep the `data` directory writable and persistent
 when deploying; static-only hosting is not sufficient. Set `HOST` and `PORT` to
