@@ -212,7 +212,6 @@ function Navigation({
         </button>
         <span className="session-save-status" role="status">{saveStatus}</span>
       </div>
-      <span className="header-note">YOUR SPACE TO CREATE</span>
     </header>
   )
 }
