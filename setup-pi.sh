@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+mode=install
+if (( $# > 0 )); then
+  if (( $# != 1 )) || [[ "$1" != '--update' ]]; then
+    echo "Usage: bash setup-pi.sh [--update]" >&2
+    exit 1
+  fi
+  mode=update
+fi
+
 if (( EUID == 0 )); then
   echo "Run this script as your normal Pi user, not root." >&2
   exit 1
@@ -37,8 +46,21 @@ if [[ -e "$unit_path" || -L "$unit_path" ]] || systemctl cat pfgrid.service >/de
   existing_service=true
 fi
 
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl xz-utils
+if [[ "$mode" == update ]]; then
+  if [[ "$existing_service" != true ]]; then
+    echo "No pfGRID installation found here. Run bash setup-pi.sh first." >&2
+    exit 1
+  fi
+  for command in curl tar xz sha256sum openssl; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+      echo "Missing $command. Run bash setup-pi.sh to restore the prerequisites." >&2
+      exit 1
+    fi
+  done
+else
+  sudo apt-get update
+  sudo apt-get install -y ca-certificates curl xz-utils openssl
+fi
 
 version=v22.23.5
 archive="node-${version}-linux-${arch}.tar.xz"
@@ -53,6 +75,9 @@ cleanup() {
     fi
   fi
   if [[ -n "${unit:-}" && -f "$unit" ]]; then rm -f -- "$unit"; fi
+  if [[ -n "${key_tmp:-}" && -f "$key_tmp" ]]; then rm -f -- "$key_tmp"; fi
+  if [[ -n "${cert_tmp:-}" && -f "$cert_tmp" ]]; then rm -f -- "$cert_tmp"; fi
+  if [[ -n "${public_key_tmp:-}" && -f "$public_key_tmp" ]]; then rm -f -- "$public_key_tmp"; fi
 }
 trap cleanup EXIT
 
@@ -77,6 +102,46 @@ if [[ "$("$node_dir/bin/node" --version)" != "$version" || ! -x "$node_dir/bin/n
 fi
 export PATH="$node_dir/bin:$PATH"
 
+key_path="$app_dir/data/https-key.pem"
+cert_path="$app_dir/data/https-cert.pem"
+if [[ -e "$key_path" || -L "$key_path" || -e "$cert_path" || -L "$cert_path" ]]; then
+  if [[ -L "$key_path" || -L "$cert_path" || ! -f "$key_path" || ! -f "$cert_path" ]]; then
+    echo "HTTPS key and certificate must both be regular files; inspect $app_dir/data." >&2
+    exit 1
+  fi
+  if ! openssl x509 -in "$cert_path" -noout -checkend 0; then
+    echo "The HTTPS certificate is invalid or expired; replace the certificate and key." >&2
+    exit 1
+  fi
+else
+  mkdir -p "$app_dir/data"
+  key_tmp="$(mktemp "$app_dir/data/.https-key.XXXXXX")"
+  cert_tmp="$(mktemp "$app_dir/data/.https-cert.XXXXXX")"
+  san="$(node -e '
+    const os = require("node:os")
+    const net = require("node:net")
+    const entries = new Set(["DNS:localhost", "IP:127.0.0.1", "IP:::1"])
+    const name = os.hostname()
+    if (name.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(name)) {
+      entries.add(`DNS:${name}`)
+      entries.add(`DNS:${name}.local`)
+    }
+    for (const addresses of Object.values(os.networkInterfaces())) {
+      for (const entry of addresses || []) {
+        if (net.isIP(entry.address)) entries.add(`IP:${entry.address}`)
+      }
+    }
+    console.log([...entries].join(","))
+  ')"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+    -subj '/CN=pfGRID local' -addext "subjectAltName=$san" \
+    -addext 'basicConstraints=critical,CA:FALSE' \
+    -keyout "$key_tmp" -out "$cert_tmp"
+  chmod 600 "$key_tmp"
+  mv "$key_tmp" "$key_path"
+  mv "$cert_tmp" "$cert_path"
+fi
+
 if [[ "$existing_service" == true ]]; then
   echo "Stopping pfGRID while rebuilding."
   sudo systemctl stop pfgrid.service
@@ -96,8 +161,10 @@ Type=simple
 User=$user_name
 WorkingDirectory=$app_dir
 Environment=HOST=0.0.0.0
-Environment=PORT=80
+Environment=PORT=443
 Environment=NODE_ENV=production
+Environment=TLS_KEY_PATH=$key_path
+Environment=TLS_CERT_PATH=$cert_path
 ExecStart=$node_dir/bin/node $app_dir/server.js --production
 Restart=on-failure
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -113,11 +180,16 @@ rm -f "$unit"
 sudo systemctl daemon-reload
 sudo systemctl enable --now pfgrid.service
 
+public_key_tmp="$(mktemp)"
+openssl x509 -in "$cert_path" -pubkey -noout > "$public_key_tmp"
 sleep 1
+# Pin the self-signed certificate's public key rather than trusting a CA.
 for _ in {1..20}; do
   if systemctl is-active --quiet pfgrid.service \
-    && curl -fsS http://127.0.0.1/api/display-session >/dev/null; then
-    echo "pfGRID is running on HTTP port 80. Use http://<pi-ip>/ from your network."
+    && curl -fsS --insecure --pinnedpubkey "$public_key_tmp" https://127.0.0.1/api/display-session >/dev/null; then
+    echo "pfGRID is running on HTTPS port 443. Use https://<pi-ip>/ from your network."
+    echo "The certificate is self-signed; browsers will show a security warning."
+    openssl x509 -in "$cert_path" -noout -fingerprint -sha256
     exit 0
   fi
   sleep 1

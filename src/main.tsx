@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 
@@ -6,9 +6,12 @@ const isEditor = /^\/editor(?:\/[^/]+)?\/?$/.test(window.location.pathname)
 const CANVAS_WIDTH = 1280
 const CANVAS_HEIGHT = 720
 const ACTIVE_SESSION_KEY = 'pfgrid.activeSessionId'
-const CELL_SIZES = [8, 10, 16, 20, 40, 80]
 const AREA_EFFECTS = ['Off', 'Emanation', 'Burst', 'Cone', 'Line'] as const
-const DISPLAY_OBJECT_STYLES = ['fill', 'outline'] as const
+const DISPLAY_AREA_STYLES = ['fill', '75', '50', '25', 'outline'] as const
+const DISPLAY_OBJECT_STYLES = DISPLAY_AREA_STYLES
+const DISPLAY_GRID_STYLES = ['full', 'outline', 'corners', 'off'] as const
+const MAX_GRID_DIMENSION = 8192
+const DENSE_GRID_CELLS = 50_000
 const OBJECT_SIZES = ['S/M', 'L', 'XL', 'XXL'] as const
 const OBJECT_SIZE_CELLS: Record<typeof OBJECT_SIZES[number], number> = { 'S/M': 1, L: 2, XL: 3, XXL: 4 }
 const BURST_CORNERS = [
@@ -48,11 +51,13 @@ const EDGE_DIRECTIONS = [
   ['left', 0, -1],
 ] as const
 const COLOR_PALETTE = [
-  ['#ef4444', '#f97316', '#f59e0b'],
-  ['#ec4899', '#fb7185', '#fbbf24', '#eab308'],
-  ['#a855f7', '#8b5cf6', '#f8fafc', '#84cc16', '#22c55e'],
-  ['#6366f1', '#3b82f6', '#14b8a6', '#10b981'],
-  ['#1d4ed8', '#06b6d4', '#64748b'],
+  ['#8b5cf6', '#a855f7', '#d946ef', '#ec4899'],
+  ['#6366f1', '#a78bfa', '#e879f9', '#f472b6', '#fb7185'],
+  ['#4f46e5', '#818cf8', '#c084fc', '#f0abfc', '#fda4af', '#ef4444'],
+  ['#1d4ed8', '#3b82f6', '#60a5fa', '#c4b5fd', '#fdba74', '#f97316', '#f59e0b'],
+  ['#06b6d4', '#67e8f9', '#6ee7b7', '#a3e635', '#fde047', '#fbbf24'],
+  ['#0e7490', '#14b8a6', '#34d399', '#84cc16', '#eab308'],
+  ['#0f766e', '#10b981', '#22c55e', '#65a30d'],
 ]
 const randomColor = () => `#${Math.floor(Math.random() * 0x1000000).toString(16).padStart(6, '0')}`
 
@@ -66,6 +71,55 @@ function randomObjectId() {
 
 type CellEdges = Partial<Record<typeof EDGE_DIRECTIONS[number][0], string[]>>
 type BurstMarker = { x: number, y: number, colors: string[] }
+type GridDimensions = { width: number, height: number, cellSize: number }
+type DisplayGridStyle = typeof DISPLAY_GRID_STYLES[number]
+type DisplayAreaStyle = typeof DISPLAY_AREA_STYLES[number]
+const DISPLAY_FILL_OPACITY: Record<DisplayAreaStyle, number> = { fill: 1, '75': 0.75, '50': 0.5, '25': 0.25, outline: 0 }
+
+function colorBands(colors: string[]) {
+  if (colors.length === 1) return `linear-gradient(${colors[0]}, ${colors[0]})`
+  return `linear-gradient(to right, ${colors.map((color, index) => (
+    `${color} ${index * 100 / colors.length}% ${(index + 1) * 100 / colors.length}%`
+  )).join(', ')})`
+}
+
+function transparentColor(color: string, opacity: number) {
+  const channels = [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16))
+  return `rgba(${channels.join(', ')}, ${opacity})`
+}
+
+function gridCounts({ width, height, cellSize }: GridDimensions) {
+  return { columns: Math.floor(width / cellSize), rows: Math.floor(height / cellSize) }
+}
+
+function gridCoordinateLabels(grid: GridDimensions, context: CanvasRenderingContext2D) {
+  const { columns, rows } = gridCounts(grid)
+  const maxSize = grid.cellSize - 4
+  context.font = `${maxSize}px Arial, sans-serif`
+  const labels = [
+    { text: 'A1', column: 0, row: 0 },
+    ...Array.from({ length: columns - 1 }, (_, index) => ({ text: String(index + 2), column: index + 1, row: 0 })),
+    ...Array.from({ length: rows - 1 }, (_, index) => ({ text: rowLabel(index + 1), column: 0, row: index + 1 })),
+  ]
+  const fontSize = labels.reduce((size, label) => {
+    const availableWidth = grid.cellSize - (label.text === 'A1' ? 4 : 2)
+    return Math.min(size, maxSize * availableWidth / context.measureText(label.text).width)
+  }, maxSize)
+  return labels.map((label) => ({ ...label, fontSize }))
+}
+
+function sessionGrid(session: EditorSession): GridDimensions {
+  const { cellSize } = session
+  return {
+    width: Math.floor((session.gridWidth ?? CANVAS_WIDTH) / cellSize) * cellSize,
+    height: Math.floor((session.gridHeight ?? CANVAS_HEIGHT) / cellSize) * cellSize,
+    cellSize,
+  }
+}
+
+function gridTracks(extent: number, cellSize: number) {
+  return `repeat(${Math.floor(extent / cellSize)}, minmax(0, 1fr))`
+}
 
 function objectIdFromPath() {
   const match = window.location.pathname.match(/^\/editor\/([^/]+)\/?$/)
@@ -164,43 +218,86 @@ function Navigation({
 }
 
 function GridCanvas({
-  cellSize,
+  grid,
   fixed = false,
+  gridStyle = 'full',
+  gridColor = '#ffffff',
+  gridLineWidth = 1,
+  showLabels = false,
   cellColors = {},
+  objectOpacity = 1,
+  areaColors = {},
+  areaOpacity = 0,
   cellEdges = {},
   burstMarkers = {},
   onCellClick,
   placementSize = 1,
+  selectedPosition,
 }: {
-  cellSize: number
+  grid: GridDimensions
   fixed?: boolean
+  gridStyle?: DisplayGridStyle
+  gridColor?: string
+  gridLineWidth?: number
+  showLabels?: boolean
   cellColors?: Record<string, string[]>
+  objectOpacity?: number
+  areaColors?: Record<string, string[]>
+  areaOpacity?: number
   cellEdges?: Record<string, CellEdges>
   burstMarkers?: Record<string, BurstMarker[]>
   onCellClick?: (column: number, row: number) => void
   placementSize?: number
+  selectedPosition?: GridPosition | null
 }) {
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+  const { width, height, cellSize } = grid
+  const { columns, rows } = gridCounts(grid)
+  const appearance = fixed ? gridStyle : 'full'
+  if (columns === 0 || rows === 0) return null
+  if (columns * rows > DENSE_GRID_CELLS) {
+    return <DenseGridCanvas grid={grid} fixed={fixed} gridStyle={appearance} gridColor={fixed ? gridColor : '#ffffff'}
+      gridLineWidth={fixed ? gridLineWidth : 1} showLabels={showLabels} cellColors={cellColors} objectOpacity={objectOpacity}
+      areaColors={areaColors} areaOpacity={areaOpacity} cellEdges={cellEdges}
+      burstMarkers={burstMarkers} onCellClick={onCellClick} placementSize={placementSize} selectedPosition={selectedPosition} />
+  }
+
+  const labelContext = showLabels ? document.createElement('canvas').getContext('2d') : null
+  if (showLabels && !labelContext) throw new Error('Unable to render grid labels')
+  const labels = labelContext ? gridCoordinateLabels(grid, labelContext) : []
 
   return (
     <table
-      className={fixed ? 'grid-canvas display-table' : 'grid-canvas'}
+      className={`grid-canvas grid-${appearance}${fixed ? ' display-table' : ''}`}
       aria-label={`${columns} columns by ${rows} rows of square cells, ${cellSize} pixels per cell at original size`}
       style={{
-        gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-      }}
+        gridTemplateColumns: gridTracks(width, cellSize),
+        gridTemplateRows: gridTracks(height, cellSize),
+        ...(fixed ? { width, height } : {}),
+        '--grid-color': fixed ? gridColor : '#ffffff',
+        '--grid-line-width': `${fixed ? gridLineWidth : 1}px`,
+        '--grid-corner-length': `${cellSize}px`,
+      } as CSSProperties}
     >
+      {showLabels && (
+        <caption className="display-grid-labels" aria-hidden="true">
+          {labels.map(({ text, column, row, fontSize }) => (
+            <span key={`${row}-${column}`} style={{
+              left: (column + 0.5) * cellSize, top: (row + 0.5) * cellSize, fontSize,
+            }}>{text}</span>
+          ))}
+        </caption>
+      )}
       <tbody>
         {Array.from({ length: rows }, (_, row) => (
           <tr key={row}>
             {Array.from({ length: columns }, (_, column) => {
               const cellPosition = `${row}-${column}`
               const colors = cellColors[cellPosition]
+              const objectFill = objectOpacity < 1 ? colors?.map((color) => transparentColor(color, objectOpacity)) : colors
+              const areaFill = areaColors[cellPosition]
               const edges = cellEdges[cellPosition]
               const markers = burstMarkers[cellPosition]
-              const canPlace = column + placementSize <= columns && row + placementSize <= rows
+              const canPlace = (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
               return (
                 <td
                   key={column}
@@ -210,15 +307,18 @@ function GridCanvas({
                   ].filter(Boolean).join(' ') || undefined}
                   role={onCellClick ? 'button' : undefined}
                   tabIndex={onCellClick ? (canPlace ? 0 : -1) : undefined}
-                  aria-label={onCellClick ? `Cell ${columnLabel(column)}${row + 1}` : undefined}
+                  aria-label={onCellClick ? `Cell ${cellLabel(column, row)}` : undefined}
                   aria-disabled={onCellClick && !canPlace ? true : undefined}
                   title={onCellClick && !canPlace ? 'Object does not fit at this position' : undefined}
-                  style={colors?.length === 1
-                    ? { backgroundColor: colors[0] }
-                    : colors?.length > 1
-                      ? { backgroundImage: `linear-gradient(to right, ${colors.map((color, index) => (
-                        `${color} ${index * 100 / colors.length}% ${(index + 1) * 100 / colors.length}%`
-                      )).join(', ')})` }
+                  style={areaFill?.length && areaOpacity > 0
+                    ? { backgroundImage: [
+                      ...(objectFill?.length ? [colorBands(objectFill)] : []),
+                      colorBands(areaFill.map((color) => transparentColor(color, areaOpacity))),
+                    ].join(', ') }
+                    : objectFill?.length === 1
+                    ? { backgroundColor: objectFill[0] }
+                    : objectFill?.length > 1
+                      ? { backgroundImage: colorBands(objectFill) }
                       : undefined}
                   onClick={onCellClick && canPlace ? () => onCellClick(column, row) : undefined}
                   onKeyDown={onCellClick && canPlace ? (event) => {
@@ -253,9 +353,199 @@ function GridCanvas({
   )
 }
 
-type GridSettings = {
-  cellSize: number
-  onCellSizeChange: (size: number) => void
+function DenseGridCanvas({
+  grid, fixed, gridStyle, gridColor, gridLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, onCellClick, placementSize, selectedPosition,
+}: {
+  grid: GridDimensions
+  fixed: boolean
+  gridStyle: DisplayGridStyle
+  gridColor: string
+  gridLineWidth: number
+  showLabels: boolean
+  cellColors: Record<string, string[]>
+  objectOpacity: number
+  areaColors: Record<string, string[]>
+  areaOpacity: number
+  cellEdges: Record<string, CellEdges>
+  burstMarkers: Record<string, BurstMarker[]>
+  onCellClick?: (column: number, row: number) => void
+  placementSize: number
+  selectedPosition?: GridPosition | null
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [cursor, setCursor] = useState({ column: 0, row: 0 })
+  const [focused, setFocused] = useState(false)
+  const { width, height, cellSize } = grid
+  const { columns, rows } = gridCounts(grid)
+  const canPlace = (column: number, row: number) => (
+    column >= 0 && row >= 0 && (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
+  )
+
+  useEffect(() => {
+    setCursor({ column: selectedPosition?.column ?? 0, row: selectedPosition?.row ?? 0 })
+  }, [selectedPosition?.column, selectedPosition?.row])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Unable to render grid canvas')
+    const draw = () => {
+      const displayedWidth = canvas.getBoundingClientRect().width
+      if (displayedWidth <= 0) return
+      const scale = width / displayedWidth
+      context.clearRect(0, 0, width, height)
+      context.fillStyle = '#11141c'
+      context.fillRect(0, 0, width, height)
+      context.globalAlpha = areaOpacity
+      for (const [key, colors] of Object.entries(areaColors)) {
+        const [row, column] = key.split('-').map(Number)
+        const cellWidth = Math.min(cellSize, width - column * cellSize)
+        const cellHeight = Math.min(cellSize, height - row * cellSize)
+        colors.forEach((color, index) => {
+          context.fillStyle = color
+          context.fillRect(column * cellSize + index * cellWidth / colors.length, row * cellSize, cellWidth / colors.length, cellHeight)
+        })
+      }
+      context.globalAlpha = objectOpacity
+      for (const [key, colors] of Object.entries(cellColors)) {
+        const [row, column] = key.split('-').map(Number)
+        const cellWidth = Math.min(cellSize, width - column * cellSize)
+        const cellHeight = Math.min(cellSize, height - row * cellSize)
+        colors.forEach((color, index) => {
+          context.fillStyle = color
+          context.fillRect(column * cellSize + index * cellWidth / colors.length, row * cellSize, cellWidth / colors.length, cellHeight)
+        })
+      }
+      context.globalAlpha = 1
+      const lineWidth = gridLineWidth * (fixed ? 1 : scale)
+      context.strokeStyle = gridColor
+      context.fillStyle = gridColor
+      context.lineWidth = lineWidth
+      if (gridStyle === 'full') {
+        if (lineWidth >= cellSize) {
+          context.fillRect(0, 0, width, height)
+        } else {
+          context.beginPath()
+          for (let x = cellSize; x < width; x += cellSize) { context.moveTo(x, 0); context.lineTo(x, height) }
+          for (let y = cellSize; y < height; y += cellSize) { context.moveTo(0, y); context.lineTo(width, y) }
+          context.stroke()
+        }
+      } else if (gridStyle === 'corners') {
+        for (const x of [0, width - cellSize]) {
+          context.fillRect(x, 0, cellSize, lineWidth)
+          context.fillRect(x, height - lineWidth, cellSize, lineWidth)
+        }
+        for (const y of [0, height - cellSize]) {
+          context.fillRect(0, y, lineWidth, cellSize)
+          context.fillRect(width - lineWidth, y, lineWidth, cellSize)
+        }
+      }
+      if (gridStyle === 'full' || gridStyle === 'outline') {
+        context.strokeRect(lineWidth / 2, lineWidth / 2, Math.max(0, width - lineWidth), Math.max(0, height - lineWidth))
+      }
+      context.lineWidth = 3 * scale
+      for (const [key, edges] of Object.entries(cellEdges)) {
+        const [row, column] = key.split('-').map(Number)
+        const x = column * cellSize
+        const y = row * cellSize
+        const w = Math.min(cellSize, width - x)
+        const h = Math.min(cellSize, height - y)
+        for (const [side] of EDGE_DIRECTIONS) {
+          const colors = edges[side] ?? []
+          colors.forEach((color, index) => {
+            const start = index / colors.length
+            const end = (index + 1) / colors.length
+            const horizontal = side === 'top' || side === 'bottom'
+            context.strokeStyle = color
+            context.beginPath()
+            context.moveTo(horizontal ? x + w * start : x + (side === 'right' ? w : 0), horizontal ? y + (side === 'bottom' ? h : 0) : y + h * start)
+            context.lineTo(horizontal ? x + w * end : x + (side === 'right' ? w : 0), horizontal ? y + (side === 'bottom' ? h : 0) : y + h * end)
+            context.stroke()
+          })
+        }
+      }
+      for (const [key, markers] of Object.entries(burstMarkers)) {
+        const [row, column] = key.split('-').map(Number)
+        const w = Math.min(cellSize, width - column * cellSize)
+        const h = Math.min(cellSize, height - row * cellSize)
+        for (const marker of markers) {
+          const x = column * cellSize + w * marker.x / 100
+          const y = row * cellSize + h * marker.y / 100
+          const radius = w * 0.175
+          context.save()
+          context.beginPath()
+          context.arc(x, y, radius, 0, 2 * Math.PI)
+          context.clip()
+          marker.colors.forEach((color, index) => {
+            context.fillStyle = color
+            context.fillRect(x - radius + 2 * radius * index / marker.colors.length, y - radius, 2 * radius / marker.colors.length, 2 * radius)
+          })
+          context.restore()
+        }
+      }
+      if (showLabels) {
+        const labels = gridCoordinateLabels(grid, context)
+        context.lineWidth = 1.5
+        context.lineJoin = 'round'
+        context.strokeStyle = '#000000'
+        context.fillStyle = '#ffffff'
+        context.textAlign = 'center'
+        context.textBaseline = 'middle'
+        for (const { text, column, row, fontSize } of labels) {
+          context.font = `${fontSize}px Arial, sans-serif`
+          const x = (column + 0.5) * cellSize
+          const y = (row + 0.5) * cellSize
+          context.strokeText(text, x, y)
+          context.fillText(text, x, y)
+        }
+      }
+      if (focused && onCellClick && canPlace(cursor.column, cursor.row)) {
+        context.strokeStyle = '#a99aff'
+        context.lineWidth = 2 * scale
+        context.strokeRect(cursor.column * cellSize, cursor.row * cellSize, placementSize * cellSize, placementSize * cellSize)
+      }
+    }
+    draw()
+    const observer = new ResizeObserver(draw)
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, cursor, focused, onCellClick, placementSize])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={`grid-canvas dense-grid${fixed ? ' display-table' : ''}`}
+      width={width}
+      height={height}
+      style={fixed ? { width, height } : undefined}
+      aria-label={onCellClick ? `Grid, cell ${cellLabel(cursor.column, cursor.row)}. ${selectedPosition ? 'Use arrow keys to move the object.' : 'Use arrow keys to select a cell and Enter to place the object.'}` : `${columns} columns by ${rows} rows of square cells`}
+      role={onCellClick ? 'button' : 'img'}
+      tabIndex={onCellClick ? 0 : undefined}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      onClick={onCellClick ? (event) => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const column = Math.floor((event.clientX - rect.left) / rect.width * width / cellSize)
+        const row = Math.floor((event.clientY - rect.top) / rect.height * height / cellSize)
+        if (canPlace(column, row)) { setCursor({ column, row }); onCellClick(column, row) }
+      } : undefined}
+      onKeyDown={onCellClick ? (event) => {
+        const direction = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[event.key]
+        if (direction) {
+          if (selectedPosition) return
+          event.preventDefault()
+          event.stopPropagation()
+          const column = cursor.column + direction[0]
+          const row = cursor.row + direction[1]
+          if (canPlace(column, row)) setCursor({ column, row })
+        } else if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          if (canPlace(cursor.column, cursor.row)) onCellClick(cursor.column, cursor.row)
+        }
+      } : undefined}
+    />
+  )
 }
 
 type DisplayObjectStyle = typeof DISPLAY_OBJECT_STYLES[number]
@@ -306,10 +596,9 @@ function getLineAngle(item: ObjectItem) {
 
 type LineTemplate = { angle: number, length: number, offset: number }
 
-function getLineTemplates(distance: number, cellSize: number): LineTemplate[] {
+function getLineTemplates(distance: number, grid: GridDimensions): LineTemplate[] {
   const radius = distance / 5
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+  const { columns, rows } = gridCounts(grid)
   const limit = Math.min(radius, Math.max(columns, rows) + Math.floor(Math.min(columns, rows) / 2) + 4)
   const octant: LineTemplate[] = [{ angle: 0, length: limit, offset: -1 }]
   // Count diagonals between affected squares, starting with the first square at 5 feet.
@@ -340,8 +629,8 @@ function getLineTemplate(item: ObjectItem, templates: LineTemplate[]) {
   })
 }
 
-function getLineCells(item: ObjectItem, cellSize: number, position: GridPosition, size: number) {
-  const template = getLineTemplate(item, getLineTemplates(item.distance ?? 5, cellSize))
+function getLineCells(item: ObjectItem, grid: GridDimensions, position: GridPosition, size: number) {
+  const template = getLineTemplate(item, getLineTemplates(item.distance ?? 5, grid))
   const angle = template.angle * Math.PI / 180
   const x = Math.sin(angle)
   const y = -Math.cos(angle)
@@ -372,6 +661,13 @@ type EditorSession = SessionSummary & {
   cellSize: number
   items: EditorItem[]
   displayObjectStyle?: DisplayObjectStyle
+  displayAreaStyle?: DisplayAreaStyle
+  gridWidth?: number
+  gridHeight?: number
+  displayGridStyle?: DisplayGridStyle
+  displayGridColor?: string
+  displayGridLineWidth?: number
+  displayGridLabels?: boolean
 }
 
 type SessionChanges = {
@@ -379,6 +675,13 @@ type SessionChanges = {
   cellSize?: number
   items?: EditorItem[]
   displayObjectStyle?: DisplayObjectStyle
+  displayAreaStyle?: DisplayAreaStyle
+  gridWidth?: number
+  gridHeight?: number
+  displayGridStyle?: DisplayGridStyle
+  displayGridColor?: string
+  displayGridLineWidth?: number
+  displayGridLabels?: boolean
 }
 
 function getErrorMessage(error: unknown) {
@@ -414,9 +717,8 @@ async function loadSelectedSession() {
   return { sessions, session }
 }
 
-function getCellColors(items: EditorItem[], cellSize: number, displayOnly = false, displayObjectStyle: DisplayObjectStyle = 'fill') {
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+function getCellColors(items: EditorItem[], grid: GridDimensions, displayOnly = false, displayObjectStyle: DisplayObjectStyle = 'fill') {
+  const { columns, rows } = gridCounts(grid)
   if (displayObjectStyle === 'outline') return {}
   return items.reduce<Record<string, string[]>>((colors, item) => {
     if (item.type === 'object' && item.position && item.areaEffect !== 'Burst'
@@ -434,17 +736,17 @@ function getCellColors(items: EditorItem[], cellSize: number, displayOnly = fals
   }, {})
 }
 
-function getBurstMarkers(items: EditorItem[], cellSize: number, displayOnly = false) {
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+function getBurstMarkers(items: EditorItem[], grid: GridDimensions, displayOnly = false) {
+  const { columns, rows } = gridCounts(grid)
   const markers: Record<string, BurstMarker[]> = {}
+  if (columns === 0 || rows === 0) return markers
   for (const item of items) {
     if (item.type !== 'object' || !item.position || item.areaEffect !== 'Burst' || (displayOnly && item.visible === false)) continue
     const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
     const corner = item.burstCorner ?? 'top-left'
     const column = item.position.column + (corner.endsWith('right') ? size : 0)
     const row = item.position.row + (corner.startsWith('bottom') ? size : 0)
-    if (column > columns || row > rows) continue
+    if (column * grid.cellSize > grid.width || row * grid.cellSize > grid.height) continue
     const cellColumn = Math.min(column, columns - 1)
     const cellRow = Math.min(row, rows - 1)
     const key = `${cellRow}-${cellColumn}`
@@ -461,19 +763,21 @@ function getBurstMarkers(items: EditorItem[], cellSize: number, displayOnly = fa
   return markers
 }
 
-function getAreaEdges(items: EditorItem[], cellSize: number, displayOnly = false, outlineObjects = false) {
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly = false, outlineObjects = false, fillAreas = false) {
+  const { columns, rows } = gridCounts(grid)
   const edges: Record<string, CellEdges> = {}
+  const fills: Record<string, string[]> = {}
 
   const addOutline = (
     firstRow: number, lastRow: number, firstColumn: number, lastColumn: number,
     contains: (row: number, column: number) => boolean, color: string,
     omitNeighbor?: (row: number, column: number) => boolean,
+    addFill?: (row: number, column: number) => void,
   ) => {
     for (let row = Math.max(0, firstRow); row <= Math.min(rows - 1, lastRow); row += 1) {
       for (let column = Math.max(0, firstColumn); column <= Math.min(columns - 1, lastColumn); column += 1) {
         if (!contains(row, column)) continue
+        addFill?.(row, column)
         for (const [side, dr, dc] of EDGE_DIRECTIONS) {
           const nextRow = row + dr
           const nextColumn = column + dc
@@ -513,7 +817,7 @@ function getAreaEdges(items: EditorItem[], cellSize: number, displayOnly = false
     const direction = orientation && DIRECTIONS.find((entry) => entry.value === orientation.direction)!
     const coneColumn = originColumn + (orientation?.corner.endsWith('right') ? size : 0)
     const coneRow = originRow + (orientation?.corner.startsWith('bottom') ? size : 0)
-    const lineCells = areaEffect === 'Line' ? getLineCells(item, cellSize, item.position, size) : null
+    const lineCells = areaEffect === 'Line' ? getLineCells(item, grid, item.position, size) : null
     const inArea = (row: number, column: number) => {
       if (lineCells) return lineCells.has(`${row}-${column}`)
       if (direction) {
@@ -542,32 +846,62 @@ function getAreaEdges(items: EditorItem[], cellSize: number, displayOnly = false
     const lastRow = areaEffect === 'Burst' ? burstRow + radius - 1 : originRow + size - 1 + radius
     const firstColumn = areaEffect === 'Burst' ? burstColumn - radius : originColumn - radius
     const lastColumn = areaEffect === 'Burst' ? burstColumn + radius - 1 : originColumn + size - 1 + radius
-    addOutline(firstRow, lastRow, firstColumn, lastColumn, inArea, item.color, areaEffect === 'Line' || areaEffect === 'Cone' ? inFootprint : undefined)
+    const addFill = fillAreas ? (row: number, column: number) => {
+      if (areaEffect !== 'Burst' && inFootprint(row, column)) return
+      const key = `${row}-${column}`
+      if (!fills[key]) fills[key] = []
+      fills[key].push(item.color)
+    } : undefined
+    addOutline(firstRow, lastRow, firstColumn, lastColumn, inArea, item.color,
+      areaEffect === 'Line' || areaEffect === 'Cone' ? inFootprint : undefined, addFill)
     if (areaEffect !== 'Burst') {
       addOutline(originRow, originRow + size - 1, originColumn, originColumn + size - 1, inFootprint, item.color)
     }
   }
-  return edges
+  return { edges, fills }
 }
 
-function columnLabel(columnIndex: number) {
-  let columnNumber = columnIndex + 1
+function rowLabel(rowIndex: number) {
+  let rowNumber = rowIndex + 1
   let label = ''
-  while (columnNumber > 0) {
-    const remainder = (columnNumber - 1) % 26
+  while (rowNumber > 0) {
+    const remainder = (rowNumber - 1) % 26
     label = String.fromCharCode(65 + remainder) + label
-    columnNumber = Math.floor((columnNumber - 1) / 26)
+    rowNumber = Math.floor((rowNumber - 1) / 26)
   }
   return label
 }
 
-function CellSizeControl({ cellSize, onCellSizeChange }: GridSettings) {
+function cellLabel(column: number, row: number) {
+  return `${column + 1}${rowLabel(row)}`
+}
+
+function NumericGridControl({ id, label, value, validate, onChange }: {
+  id: string
+  label: string
+  value: number
+  validate: (value: number) => string | null
+  onChange: (value: number) => void
+}) {
+  const [draft, setDraft] = useState(String(value))
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { setDraft(String(value)); setError(null) }, [value])
+  const commit = () => {
+    const number = draft.trim() === '' ? NaN : Number(draft)
+    if (number === value) { setError(null); return }
+    const message = validate(number)
+    setError(message)
+    if (!message && number !== value) onChange(number)
+  }
   return (
-    <div className="cell-size-control">
-      <label htmlFor="cell-size">Cell size</label>
-      <select id="cell-size" value={cellSize} onChange={(event) => onCellSizeChange(Number(event.target.value))}>
-        {CELL_SIZES.map((size) => <option key={size} value={size}>{size} px</option>)}
-      </select>
+    <div className="object-property-control">
+      <label htmlFor={id}>{label} (px)</label>
+      <input id={id} type="number" step={1} value={draft} aria-invalid={Boolean(error)}
+        aria-describedby={error ? `${id}-error` : undefined}
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+      {error && <span id={`${id}-error`} className="property-error" role="alert">{error}</span>}
     </div>
   )
 }
@@ -614,18 +948,29 @@ function ItemsPanel({
 }
 
 function GridProperties({
-  sessionName,
+  session,
+  grid,
   onSessionRename,
-  cellSize,
-  onCellSizeChange,
-  displayObjectStyle,
-  onDisplayObjectStyleChange,
-}: GridSettings & {
-  sessionName: string
+  onUpdate,
+}: {
+  session: EditorSession
+  grid: GridDimensions
   onSessionRename: (name: string) => void
-  displayObjectStyle: DisplayObjectStyle
-  onDisplayObjectStyleChange: (style: DisplayObjectStyle) => void
+  onUpdate: (changes: SessionChanges) => void
 }) {
+  const validateGrid = (next: GridDimensions) => {
+    if (!Number.isInteger(next.width) || next.width < 1 || next.width > MAX_GRID_DIMENSION
+      || !Number.isInteger(next.height) || next.height < 1 || next.height > MAX_GRID_DIMENSION) {
+      return `Enter a whole number from 1 to ${MAX_GRID_DIMENSION}.`
+    }
+    return null
+  }
+  const { columns, rows } = gridCounts(grid)
+  const maximumGrid = {
+    width: session.gridWidth ?? CANVAS_WIDTH,
+    height: session.gridHeight ?? CANVAS_HEIGHT,
+    cellSize: grid.cellSize,
+  }
   return (
     <>
       <dl className="property-list session-properties">
@@ -633,7 +978,7 @@ function GridProperties({
           <dt>Session</dt>
           <dd>
             <EditableName
-              name={sessionName}
+              name={session.name}
               inputLabel="Session name"
               editLabel="Edit session name"
               onSave={onSessionRename}
@@ -641,35 +986,79 @@ function GridProperties({
           </dd>
         </div>
       </dl>
-      <div className="property-group">
-        <dl className="dimensions">
-          <div><dt>Width</dt><dd>1280 <span>px</span></dd></div>
-          <div><dt>Height</dt><dd>720 <span>px</span></dd></div>
-        </dl>
-      </div>
-      <dl className="property-list">
-        <div><dt>Aspect ratio</dt><dd>16:9</dd></div>
-        <div><dt>Resolution</dt><dd>720p HD</dd></div>
-      </dl>
       <div className="grid-settings">
-        <CellSizeControl cellSize={cellSize} onCellSizeChange={onCellSizeChange} />
-        <p className="panel-description">{CANVAS_WIDTH / cellSize} columns × {CANVAS_HEIGHT / cellSize} rows at original size</p>
+        <NumericGridControl id="grid-width" label="Maximum width" value={maximumGrid.width}
+          validate={(value) => validateGrid({ ...maximumGrid, width: value })} onChange={(value) => onUpdate({ gridWidth: value })} />
+        <NumericGridControl id="grid-height" label="Maximum height" value={maximumGrid.height}
+          validate={(value) => validateGrid({ ...maximumGrid, height: value })} onChange={(value) => onUpdate({ gridHeight: value })} />
+        <NumericGridControl id="cell-size" label="Cell size" value={grid.cellSize}
+          validate={(value) => Number.isInteger(value) && value >= 10 && value <= 60
+            ? validateGrid({ ...maximumGrid, cellSize: value }) : 'Enter a whole number from 10 to 60.'}
+          onChange={(value) => onUpdate({ cellSize: value })} />
+        <p className="panel-description">{columns} columns × {rows} rows · {grid.width} × {grid.height} px
+          {(columns === 0 || rows === 0) && ' · No complete cells fit in the maximum dimensions.'}</p>
+      </div>
+      <fieldset className="display-settings">
+        <legend>Display only</legend>
         <div className="object-property-control">
           <label htmlFor="display-object-style">Objects on display</label>
           <select
             id="display-object-style"
-            value={displayObjectStyle}
+            value={session.displayObjectStyle ?? 'fill'}
             onChange={(event) => {
               const style = DISPLAY_OBJECT_STYLES.find((option) => option === event.currentTarget.value)
               if (!style) throw new Error('Invalid display object style')
-              onDisplayObjectStyleChange(style)
+              onUpdate({ displayObjectStyle: style })
             }}
           >
             <option value="fill">Fill</option>
+            <option value="75">75%</option>
+            <option value="50">50%</option>
+            <option value="25">25%</option>
             <option value="outline">Outline</option>
           </select>
         </div>
-      </div>
+        <div className="object-property-control">
+          <label htmlFor="display-area-style">Area effects on display</label>
+          <select id="display-area-style" value={session.displayAreaStyle ?? 'outline'} onChange={(event) => {
+            const style = DISPLAY_AREA_STYLES.find((option) => option === event.currentTarget.value)
+            if (!style) throw new Error('Invalid display area style')
+            onUpdate({ displayAreaStyle: style })
+          }}>
+            <option value="fill">Fill</option>
+            <option value="75">75%</option>
+            <option value="50">50%</option>
+            <option value="25">25%</option>
+            <option value="outline">Outline</option>
+          </select>
+        </div>
+        <div className="object-property-control">
+          <label htmlFor="display-grid-style">Grid display</label>
+          <select id="display-grid-style" value={session.displayGridStyle ?? 'full'} onChange={(event) => {
+            const style = DISPLAY_GRID_STYLES.find((option) => option === event.currentTarget.value)
+            if (!style) throw new Error('Invalid display grid style')
+            onUpdate({ displayGridStyle: style })
+          }}>
+            <option value="full">Full grid</option>
+            <option value="outline">Outline</option>
+            <option value="corners">Corners</option>
+            <option value="off">Off</option>
+          </select>
+        </div>
+        <div className="object-property-control">
+          <label htmlFor="display-grid-color">Grid color</label>
+          <input id="display-grid-color" className="grid-color-input" type="color"
+            value={session.displayGridColor ?? '#ffffff'} onChange={(event) => onUpdate({ displayGridColor: event.currentTarget.value })} />
+        </div>
+        <NumericGridControl id="display-grid-line-width" label="Grid line width" value={session.displayGridLineWidth ?? 1}
+          validate={(value) => Number.isInteger(value) && value >= 1 && value <= 100 ? null : 'Enter a whole number from 1 to 100.'}
+          onChange={(value) => onUpdate({ displayGridLineWidth: value })} />
+        <label className="display-label-toggle">
+          <input type="checkbox" checked={session.displayGridLabels ?? false}
+            onChange={(event) => onUpdate({ displayGridLabels: event.currentTarget.checked })} />
+          Show grid coordinates
+        </label>
+      </fieldset>
     </>
   )
 }
@@ -816,13 +1205,13 @@ function RotationControl({ kind, label, onRotate }: {
 
 function ObjectProperties({
   item,
-  cellSize,
+  grid,
   onRename,
   onColorChange,
   onPropertiesChange,
 }: {
   item: ObjectItem
-  cellSize: number
+  grid: GridDimensions
   onRename: (id: string, name: string) => void
   onColorChange: (id: string, color: string) => void
   onPropertiesChange: (id: string, changes: Pick<ObjectItem, 'distance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => void
@@ -832,8 +1221,8 @@ function ObjectProperties({
   const [distanceError, setDistanceError] = useState(false)
   const colorButtonRef = useRef<HTMLButtonElement>(null)
   const lineTemplates = useMemo(
-    () => item.areaEffect === 'Line' ? getLineTemplates(item.distance ?? 5, cellSize) : [],
-    [item.areaEffect, item.distance, cellSize],
+    () => item.areaEffect === 'Line' ? getLineTemplates(item.distance ?? 5, grid) : [],
+    [item.areaEffect, item.distance, grid.cellSize, grid.width, grid.height],
   )
 
   const rotateCone = (step: number) => {
@@ -865,7 +1254,7 @@ function ObjectProperties({
         </div>
         <div>
           <dt>Position</dt>
-          <dd>{item.position ? `${columnLabel(item.position.column)}${item.position.row + 1}` : 'Not placed'}</dd>
+          <dd>{item.position ? cellLabel(item.position.column, item.position.row) : 'Not placed'}</dd>
         </div>
       </dl>
       <div
@@ -1027,13 +1416,13 @@ function EditorPage({
   onSetDisplaySession: () => void
 }) {
   const { cellSize, items } = session
+  const grid = sessionGrid(session)
   const [selectedItemId, setSelectedItemId] = useState(() => {
     const id = objectIdFromPath()
     return id && items.some((item) => item.type === 'object' && item.id === id) ? id : 'grid'
   })
   const selectedItem = items.find((item) => item.id === selectedItemId)
-  const columns = CANVAS_WIDTH / cellSize
-  const rows = CANVAS_HEIGHT / cellSize
+  const { columns, rows } = gridCounts(grid)
 
   const selectItem = useCallback((id: string) => {
     setSelectedItemId(id)
@@ -1082,8 +1471,8 @@ function EditorPage({
       const nextColumn = column + dx
       const nextRow = row + dy
       if (nextColumn < 0 || nextRow < 0
-        || (dx !== 0 && nextColumn + size > columns && nextColumn >= column)
-        || (dy !== 0 && nextRow + size > rows && nextRow >= row)) return
+        || (dx !== 0 && (nextColumn + size) * cellSize > grid.width && nextColumn >= column)
+        || (dy !== 0 && (nextRow + size) * cellSize > grid.height && nextRow >= row)) return
       onUpdate({ items: items.map((item) => (
         item.id === selectedItem.id && item.type === 'object'
           ? { ...item, position: { column: nextColumn, row: nextRow } }
@@ -1093,7 +1482,7 @@ function EditorPage({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [columns, isBusy, items, onUpdate, rows, selectItem, selectedItem, selectedItemId])
+  }, [cellSize, grid.width, grid.height, isBusy, items, onUpdate, selectItem, selectedItem, selectedItemId])
 
   if (!selectedItem) throw new Error('Selected editor item was not found')
 
@@ -1139,7 +1528,9 @@ function EditorPage({
     )) })
   }
 
-  const cellColors = getCellColors(items, cellSize)
+  const cellColors = getCellColors(items, grid)
+  const columnStep = Math.max(1, Math.ceil(columns / 100))
+  const rowStep = Math.max(1, Math.ceil(rows / 100))
   const onCellClick = selectedItem.type === 'object'
     ? (column: number, row: number) => placeObject(selectedItem.id, column, row)
     : undefined
@@ -1160,36 +1551,43 @@ function EditorPage({
         />
         <section className="workspace panel" aria-label="Canvas preview">
           <div className="canvas-stage">
-            <div className="responsive-canvas">
+            {columns > 0 && rows > 0 ? <div className="responsive-canvas" style={{ aspectRatio: `${grid.width} / ${grid.height}`, '--canvas-ratio': grid.width / grid.height } as CSSProperties}>
               <div
                 className="grid-column-labels"
                 aria-hidden="true"
-                style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
               >
-                {Array.from({ length: columns }, (_, column) => (
-                  <span className="grid-coordinate-label" key={column}>{columnLabel(column)}</span>
-                ))}
+                {Array.from({ length: Math.ceil(columns / columnStep) }, (_, index) => {
+                  const column = index * columnStep
+                  return <span className="grid-coordinate-label" key={column} style={{
+                    position: 'absolute', top: 0, bottom: 0, left: `${column * cellSize / grid.width * 100}%`,
+                    width: `${Math.min(columnStep * cellSize, grid.width - column * cellSize) / grid.width * 100}%`,
+                  }}>{column + 1}</span>
+                })}
               </div>
               <div
                 className="grid-row-labels"
                 aria-hidden="true"
-                style={{ gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
               >
-                {Array.from({ length: rows }, (_, row) => (
-                  <span className="grid-coordinate-label" key={row}>{row + 1}</span>
-                ))}
+                {Array.from({ length: Math.ceil(rows / rowStep) }, (_, index) => {
+                  const row = index * rowStep
+                  return <span className="grid-coordinate-label" key={row} style={{
+                    position: 'absolute', left: 0, right: 0, top: `${row * cellSize / grid.height * 100}%`,
+                    height: `${Math.min(rowStep * cellSize, grid.height - row * cellSize) / grid.height * 100}%`,
+                  }}>{rowLabel(row)}</span>
+                })}
               </div>
               <GridCanvas
-                cellSize={cellSize}
+                grid={grid}
                 cellColors={cellColors}
-                cellEdges={getAreaEdges(items, cellSize)}
-                burstMarkers={getBurstMarkers(items, cellSize)}
+                cellEdges={getAreaGeometry(items, grid).edges}
+                burstMarkers={getBurstMarkers(items, grid)}
                 onCellClick={onCellClick}
                 placementSize={selectedItem.type === 'object' ? OBJECT_SIZE_CELLS[selectedItem.size ?? 'S/M'] : undefined}
+                selectedPosition={selectedItem.type === 'object' ? selectedItem.position : undefined}
               />
-            </div>
+            </div> : <p className="panel-description">No complete cells fit in the maximum dimensions.</p>}
           </div>
-          <footer className="workspace-footer"><span>1280 × 720 px</span><span>16:9 canvas</span></footer>
+          <footer className="workspace-footer"><span>{grid.width} × {grid.height} px</span><span>{columns} × {rows} cells</span></footer>
         </section>
         <aside className="properties-panel panel has-delete-button has-secondary-button" aria-label="Properties">
           {selectedItem.type === 'object' && (
@@ -1233,12 +1631,10 @@ function EditorPage({
               </button>
               <HoldToDeleteButton kind="session" onDelete={onSessionDelete} />
               <GridProperties
-                sessionName={session.name}
+                session={session}
+                grid={grid}
                 onSessionRename={onSessionRename}
-                cellSize={cellSize}
-                onCellSizeChange={(size) => onUpdate({ cellSize: size })}
-                displayObjectStyle={session.displayObjectStyle ?? 'fill'}
-                onDisplayObjectStyleChange={(style) => onUpdate({ displayObjectStyle: style })}
+                onUpdate={onUpdate}
               />
             </>
           )}
@@ -1246,7 +1642,7 @@ function EditorPage({
             <ObjectProperties
               key={selectedItem.id}
               item={selectedItem}
-              cellSize={cellSize}
+              grid={grid}
               onRename={renameItem}
               onColorChange={changeItemColor}
               onPropertiesChange={changeObjectProperties}
@@ -1278,7 +1674,13 @@ function EditorApp() {
       await apiRequest<EditorSession>(`/api/sessions/${encodeURIComponent(session.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: session.name, cellSize: session.cellSize, items: session.items, displayObjectStyle: session.displayObjectStyle }),
+        body: JSON.stringify({
+          name: session.name, cellSize: session.cellSize, items: session.items,
+          gridWidth: session.gridWidth, gridHeight: session.gridHeight,
+          displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
+          displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
+          displayGridLabels: session.displayGridLabels,
+        }),
       })
     })
     saveQueue.current = operation
@@ -1570,14 +1972,26 @@ function DisplayApp() {
       if (
         typeof loaded !== 'object' || loaded === null
         || !('id' in loaded) || typeof loaded.id !== 'string'
-        || !('cellSize' in loaded) || typeof loaded.cellSize !== 'number'
+        || !('cellSize' in loaded) || typeof loaded.cellSize !== 'number' || !Number.isInteger(loaded.cellSize)
+        || ((loaded.cellSize < 10 || loaded.cellSize > 60) && loaded.cellSize !== 8 && loaded.cellSize !== 80)
         || !('items' in loaded) || !Array.isArray(loaded.items)
         || ('displayObjectStyle' in loaded && !DISPLAY_OBJECT_STYLES.some((style) => style === loaded.displayObjectStyle))
+        || ('displayAreaStyle' in loaded && !DISPLAY_AREA_STYLES.some((style) => style === loaded.displayAreaStyle))
+        || ('displayGridStyle' in loaded && !DISPLAY_GRID_STYLES.some((style) => style === loaded.displayGridStyle))
+        || ('displayGridColor' in loaded && (typeof loaded.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(loaded.displayGridColor)))
+        || ('displayGridLineWidth' in loaded && (typeof loaded.displayGridLineWidth !== 'number'
+          || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 100))
+        || ('displayGridLabels' in loaded && typeof loaded.displayGridLabels !== 'boolean')
+        || ('gridWidth' in loaded && (typeof loaded.gridWidth !== 'number' || !Number.isInteger(loaded.gridWidth)
+          || loaded.gridWidth < 1 || loaded.gridWidth > MAX_GRID_DIMENSION))
+        || ('gridHeight' in loaded && (typeof loaded.gridHeight !== 'number' || !Number.isInteger(loaded.gridHeight)
+          || loaded.gridHeight < 1 || loaded.gridHeight > MAX_GRID_DIMENSION))
       ) {
         setErrorMessage('Unable to load display: the server sent invalid data')
         return
       }
-      setSession(loaded as EditorSession)
+      const next = loaded as EditorSession
+      setSession(next)
       setErrorMessage(null)
     }
     events.onerror = () => {
@@ -1586,16 +2000,30 @@ function DisplayApp() {
     return () => events.close()
   }, [])
 
+  const grid = session && sessionGrid(session)
+  const objectStyle = session?.displayObjectStyle ?? 'fill'
+  const objectOpacity = DISPLAY_FILL_OPACITY[objectStyle]
+  const areaOpacity = DISPLAY_FILL_OPACITY[session?.displayAreaStyle ?? 'outline']
+  const areas = session && grid && getAreaGeometry(session.items, grid, true, objectStyle !== 'fill', areaOpacity > 0)
   return (
     <>
-      {session && (
-        <GridCanvas
-          cellSize={session.cellSize}
-          cellColors={getCellColors(session.items, session.cellSize, true, session.displayObjectStyle)}
-          cellEdges={getAreaEdges(session.items, session.cellSize, true, session.displayObjectStyle === 'outline')}
-          burstMarkers={getBurstMarkers(session.items, session.cellSize, true)}
-          fixed
-        />
+      {session && grid && areas && (
+        <div className="display-viewport" style={{ minWidth: grid.width, minHeight: grid.height }}>
+          <GridCanvas
+            grid={grid}
+            gridStyle={session.displayGridStyle}
+            gridColor={session.displayGridColor}
+            gridLineWidth={session.displayGridLineWidth}
+            showLabels={session.displayGridLabels}
+            cellColors={getCellColors(session.items, grid, true, session.displayObjectStyle)}
+            objectOpacity={objectOpacity}
+            areaColors={areas.fills}
+            areaOpacity={areaOpacity}
+            cellEdges={areas.edges}
+            burstMarkers={getBurstMarkers(session.items, grid, true)}
+            fixed
+          />
+        </div>
       )}
       {errorMessage && <p className="display-error" role="alert">{errorMessage}</p>}
       {!session && !errorMessage && <p className="session-message">Loading display…</p>}

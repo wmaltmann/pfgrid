@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,8 +14,10 @@ const distDirectory = join(root, 'dist')
 const isProduction = process.argv.includes('--production')
 const host = process.env.HOST || '127.0.0.1'
 const port = Number(process.env.PORT || (isProduction ? 4173 : 5173))
-const cellSizes = new Set([8, 10, 16, 20, 40, 80])
-const displayObjectStyles = new Set(['fill', 'outline'])
+const tlsKeyPath = process.env.TLS_KEY_PATH
+const tlsCertPath = process.env.TLS_CERT_PATH
+const displayFillStyles = new Set(['fill', '75', '50', '25', 'outline'])
+const displayGridStyles = new Set(['full', 'outline', 'corners', 'off'])
 const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Cone', 'Line'])
 const objectSizes = new Set(['S/M', 'L', 'XL', 'XXL'])
 const burstCorners = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
@@ -41,6 +44,13 @@ const contentTypes = new Map([
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(`Invalid PORT: ${process.env.PORT}`)
 }
+
+if ((tlsKeyPath !== undefined || tlsCertPath !== undefined) && (!tlsKeyPath || !tlsCertPath)) {
+  throw new Error('Both TLS_KEY_PATH and TLS_CERT_PATH are required for HTTPS')
+}
+const tlsOptions = tlsKeyPath && tlsCertPath
+  ? { key: await readFile(tlsKeyPath), cert: await readFile(tlsCertPath) }
+  : undefined
 
 function createSession(name) {
   return {
@@ -153,18 +163,33 @@ async function readJsonBody(request) {
   }
 }
 
-function isValidSessionState(value) {
+function isValidSessionState(value, previous) {
+  const width = value?.gridWidth ?? 1280
+  const height = value?.gridHeight ?? 720
+  const columns = Math.floor(width / value?.cellSize)
+  const rows = Math.floor(height / value?.cellSize)
   if (
     !value
     || typeof value.name !== 'string'
     || value.name.trim().length === 0
     || value.name.length > 80
-    || !cellSizes.has(value.cellSize)
-    || (value.displayObjectStyle !== undefined && !displayObjectStyles.has(value.displayObjectStyle))
+    || (value.gridWidth !== undefined && (!Number.isInteger(value.gridWidth) || value.gridWidth < 1 || value.gridWidth > 8192))
+    || (value.gridHeight !== undefined && (!Number.isInteger(value.gridHeight) || value.gridHeight < 1 || value.gridHeight > 8192))
+    || !Number.isInteger(value.cellSize)
+    || ((value.cellSize < 10 || value.cellSize > 60)
+      && !(value.cellSize === previous?.cellSize && (value.cellSize === 8 || value.cellSize === 80)))
+    || !Number.isSafeInteger(columns) || !Number.isSafeInteger(rows)
+    || (value.displayObjectStyle !== undefined && !displayFillStyles.has(value.displayObjectStyle))
+    || (value.displayAreaStyle !== undefined && !displayFillStyles.has(value.displayAreaStyle))
+    || (value.displayGridStyle !== undefined && !displayGridStyles.has(value.displayGridStyle))
+    || (value.displayGridLabels !== undefined && typeof value.displayGridLabels !== 'boolean')
+    || (value.displayGridColor !== undefined && (typeof value.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.displayGridColor)))
+    || (value.displayGridLineWidth !== undefined && (
+      !Number.isInteger(value.displayGridLineWidth)
+      || value.displayGridLineWidth <= 0 || value.displayGridLineWidth > 100
+    ))
     || !Array.isArray(value.items)
   ) return false
-  const columns = 1280 / value.cellSize
-  const rows = 720 / value.cellSize
   const ids = new Set()
   let gridCount = 0
 
@@ -205,15 +230,16 @@ function isValidSessionState(value) {
         || !coneDirectionCorners[item.coneDirection ?? 'north']?.includes(item.coneCorner)
       ))
     ) return false
-    if (item.position !== null && (
-      !item.position
-      || !Number.isInteger(item.position.column)
-      || !Number.isInteger(item.position.row)
-      || item.position.column < 0
-      || item.position.column >= columns
-      || item.position.row < 0
-      || item.position.row >= rows
-    )) return false
+    if (item.position !== null) {
+      if (!item.position || !Number.isSafeInteger(item.position.column) || !Number.isSafeInteger(item.position.row)
+        || item.position.column < 0 || item.position.row < 0) return false
+      if (item.position.column >= columns || item.position.row >= rows) {
+        const oldPosition = previous?.items?.find((old) => old.id === item.id && old.type === 'object')?.position
+        if (!oldPosition
+          || (item.position.column >= columns && (oldPosition.column < columns || item.position.column > oldPosition.column))
+          || (item.position.row >= rows && (oldPosition.row < rows || item.position.row > oldPosition.row))) return false
+      }
+    }
   }
 
   return gridCount === 1
@@ -301,19 +327,27 @@ async function handleApiRequest(request, response, url) {
   if (request.method === 'PUT') {
     const state = await readJsonBody(request)
     if (state && Array.isArray(state.items)) state.items = normalizeItems(state.items)
-    if (!isValidSessionState(state)) {
-      sendJson(response, 400, { error: 'Session data is invalid' })
-      return
-    }
     const session = await updateSessions((currentSessions) => {
       const sessionIndex = currentSessions.findIndex((entry) => entry.id === sessionId)
       if (sessionIndex === -1) throw httpError(404, 'Session not found')
+      const current = currentSessions[sessionIndex]
+      const merged = state && {
+        ...current, ...state, name: state.name, cellSize: state.cellSize, items: state.items,
+      }
+      if (!isValidSessionState(merged, current)) throw httpError(400, 'Session data is invalid')
       const updated = {
-        ...currentSessions[sessionIndex],
-        name: state.name.trim(),
-        cellSize: state.cellSize,
-        displayObjectStyle: state.displayObjectStyle ?? currentSessions[sessionIndex].displayObjectStyle,
-        items: state.items,
+        ...current,
+        name: merged.name.trim(),
+        cellSize: merged.cellSize,
+        gridWidth: merged.gridWidth,
+        gridHeight: merged.gridHeight,
+        displayObjectStyle: merged.displayObjectStyle,
+        displayAreaStyle: merged.displayAreaStyle,
+        displayGridStyle: merged.displayGridStyle,
+        displayGridLabels: merged.displayGridLabels,
+        displayGridColor: merged.displayGridColor,
+        displayGridLineWidth: merged.displayGridLineWidth,
+        items: merged.items,
         updatedAt: new Date().toISOString(),
       }
       const nextSessions = currentSessions.slice()
@@ -393,10 +427,10 @@ async function serveProductionFile(request, response, url) {
 }
 
 let vite
-const server = createServer((request, response) => {
+const handleRequest = (request, response) => {
   let url
   try {
-    url = new URL(request.url || '/', `http://${host}`)
+    url = new URL(request.url || '/', `${tlsOptions ? 'https' : 'http'}://${host}`)
   } catch {
     sendJson(response, 400, { error: 'Invalid request URL' })
     return
@@ -421,7 +455,8 @@ const server = createServer((request, response) => {
     console.error(error)
     if (!response.headersSent) sendJson(response, 500, { error: 'Unable to serve requested file' })
   })
-})
+}
+const server = tlsOptions ? createHttpsServer(tlsOptions, handleRequest) : createHttpServer(handleRequest)
 
 if (!isProduction) {
   vite = await createViteServer({
@@ -431,5 +466,5 @@ if (!isProduction) {
 }
 
 server.listen(port, host, () => {
-  console.log(`pfGRID ${isProduction ? 'preview' : 'development'} server: http://${host}:${port}`)
+  console.log(`pfGRID ${isProduction ? 'preview' : 'development'} server: ${tlsOptions ? 'https' : 'http'}://${host}:${port}`)
 })
