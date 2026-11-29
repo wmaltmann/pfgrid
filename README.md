@@ -121,18 +121,15 @@ installation, briefly stopping its service. `npm ci` replaces `node_modules`;
 existing session data is retained. If a rebuild fails, inspect the error and
 restart with `sudo systemctl start pfgrid`.
 
-On the Pi, open `http://localhost:4173/` for the display or
-`http://localhost:4173/editor` for the editor. The service listens only on
-localhost. To use it from another computer, open an SSH tunnel:
+The service listens on HTTP port 80 on all interfaces. Run `hostname -I` on the
+Pi to find its address, then open `http://PI_IP/` for the display or
+`http://PI_IP/editor` for the editor from a device on the same network.
+Port 80 must be available and allowed through any firewall. Re-run the installer
+to update an existing pfGRID service to this configuration.
 
-```sh
-ssh -L 4174:127.0.0.1:4173 PI_USER@PI_IP
-```
-
-Keep the SSH connection open and visit `http://localhost:4174/editor` on that
-computer. Localhost is important: creating objects requires a secure browser
-context. The app has no authentication, so do not expose it directly to
-untrusted networks. View service logs with `journalctl -u pfgrid -n 50`.
+The app has no authentication and HTTP is unencrypted: anyone who can reach it
+can view and change sessions. Use it only on a trusted network; do not expose it
+directly to the internet. View service logs with `journalctl -u pfgrid -n 50`.
 
 The server stores sessions in `data/sessions.json`, creating that file and a
 default session on first start. Keep the `data` directory writable and persistent

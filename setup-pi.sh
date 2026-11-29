@@ -95,11 +95,13 @@ After=network.target
 Type=simple
 User=$user_name
 WorkingDirectory=$app_dir
-Environment=HOST=127.0.0.1
-Environment=PORT=4173
+Environment=HOST=0.0.0.0
+Environment=PORT=80
 Environment=NODE_ENV=production
 ExecStart=$node_dir/bin/node $app_dir/server.js --production
 Restart=on-failure
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 
 [Install]
@@ -111,10 +113,11 @@ rm -f "$unit"
 sudo systemctl daemon-reload
 sudo systemctl enable --now pfgrid.service
 
+sleep 1
 for _ in {1..20}; do
   if systemctl is-active --quiet pfgrid.service \
-    && curl -fsS http://127.0.0.1:4173/api/display-session >/dev/null; then
-    echo "pfGRID is running at http://localhost:4173/"
+    && curl -fsS http://127.0.0.1/api/display-session >/dev/null; then
+    echo "pfGRID is running on HTTP port 80. Use http://<pi-ip>/ from your network."
     exit 0
   fi
   sleep 1
