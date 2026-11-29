@@ -17,6 +17,7 @@ fi
 
 app_dir="$(pwd -P)"
 user_name="$(id -un)"
+user_id="$(id -u)"
 if [[ ! -f package-lock.json || ! -f server.js || ! -f package.json ]]; then
   echo "Run this script from the pfGRID repository directory." >&2
   exit 1
@@ -33,7 +34,18 @@ case "$(dpkg --print-architecture)" in
   *) echo "Unsupported architecture: this installer requires arm64 or armhf." >&2; exit 1 ;;
 esac
 
+version=v22.23.5
+node_dir="$HOME/.local/opt/node-${version}-linux-${arch}"
 unit_path=/etc/systemd/system/pfgrid.service
+autostart_path="$HOME/.config/autostart/pfgrid-display.desktop"
+if [[ -e "$autostart_path" || -L "$autostart_path" ]]; then
+  if [[ -L "$autostart_path" || ! -f "$autostart_path" ]] \
+    || ! grep -Fxq '# Managed by pfGRID setup-pi.sh' "$autostart_path" \
+    || ! grep -Fxq "Exec=$node_dir/bin/node $app_dir/pi-display-agent.js" "$autostart_path"; then
+    echo "An existing pfGRID display autostart entry belongs to another installation; inspect it first." >&2
+    exit 1
+  fi
+fi
 existing_service=false
 if [[ -e "$unit_path" || -L "$unit_path" ]] || systemctl cat pfgrid.service >/dev/null 2>&1; then
   if [[ -L "$unit_path" || ! -f "$unit_path" ]] \
@@ -51,7 +63,7 @@ if [[ "$mode" == update ]]; then
     echo "No pfGRID installation found here. Run bash setup-pi.sh first." >&2
     exit 1
   fi
-  for command in curl tar xz sha256sum openssl; do
+  for command in curl tar xz sha256sum openssl chromium; do
     if ! command -v "$command" >/dev/null 2>&1; then
       echo "Missing $command. Run bash setup-pi.sh to restore the prerequisites." >&2
       exit 1
@@ -59,12 +71,10 @@ if [[ "$mode" == update ]]; then
   done
 else
   sudo apt-get update
-  sudo apt-get install -y ca-certificates curl xz-utils openssl
+  sudo apt-get install -y ca-certificates curl xz-utils openssl chromium
 fi
 
-version=v22.23.5
 archive="node-${version}-linux-${arch}.tar.xz"
-node_dir="$HOME/.local/opt/node-${version}-linux-${arch}"
 base_url="https://nodejs.org/dist/${version}"
 
 cleanup() {
@@ -165,6 +175,7 @@ Environment=PORT=443
 Environment=NODE_ENV=production
 Environment=TLS_KEY_PATH=$key_path
 Environment=TLS_CERT_PATH=$cert_path
+Environment=PFGRID_KIOSK_SOCKET=/run/user/$user_id/pfgrid-display.sock
 ExecStart=$node_dir/bin/node $app_dir/server.js --production
 Restart=on-failure
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -177,6 +188,16 @@ EOF
 
 sudo install -m 644 "$unit" "$unit_path"
 rm -f "$unit"
+mkdir -p "$HOME/.config/autostart"
+cat > "$autostart_path" <<EOF
+# Managed by pfGRID setup-pi.sh
+[Desktop Entry]
+Type=Application
+Name=pfGRID display launcher
+Exec=$node_dir/bin/node $app_dir/pi-display-agent.js
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --now pfgrid.service
 
@@ -189,6 +210,7 @@ for _ in {1..20}; do
     && curl -fsS --insecure --pinnedpubkey "$public_key_tmp" https://127.0.0.1/api/display-session >/dev/null; then
     echo "pfGRID is running on HTTPS port 443. Use https://<pi-ip>/ from your network."
     echo "The certificate is self-signed; browsers will show a security warning."
+    echo "Log in or log out and back in to the Pi desktop to start the display launcher."
     openssl x509 -in "$cert_path" -noout -fingerprint -sha256
     exit 0
   fi

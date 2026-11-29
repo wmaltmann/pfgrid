@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
+import { createConnection } from 'node:net'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +17,7 @@ const host = process.env.HOST || '127.0.0.1'
 const port = Number(process.env.PORT || (isProduction ? 4173 : 5173))
 const tlsKeyPath = process.env.TLS_KEY_PATH
 const tlsCertPath = process.env.TLS_CERT_PATH
+const kioskSocketPath = process.env.PFGRID_KIOSK_SOCKET
 const displayFillStyles = new Set(['fill', '75', '50', '25', 'outline'])
 const displayGridStyles = new Set(['full', 'outline', 'corners', 'off'])
 const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Cone', 'Line'])
@@ -63,9 +65,12 @@ function createSession(name) {
 }
 
 function normalizeItems(items) {
-  return items.map((item) => item && item.type === 'object' && item.areaEffect === 'Code'
+  const normalized = items.map((item) => item && item.type === 'object' && item.areaEffect === 'Code'
     ? { ...item, areaEffect: 'Cone' }
     : item)
+  const gridIndex = normalized.findIndex((item) => item && item.type === 'grid' && item.id === 'grid')
+  if (gridIndex > 0) normalized.unshift(...normalized.splice(gridIndex, 1))
+  return normalized
 }
 
 function httpError(statusCode, message) {
@@ -102,6 +107,7 @@ async function loadStore() {
 let { sessions, displaySessionId } = await loadStore()
 let writeQueue = Promise.resolve()
 const displayClients = new Set()
+const selectedObjects = new Map()
 
 function displaySession() {
   const session = sessions.find((entry) => entry.id === displaySessionId)
@@ -110,7 +116,7 @@ function displaySession() {
 }
 
 function sendDisplaySession(response, session) {
-  response.write(`data: ${JSON.stringify(session)}\n\n`)
+  response.write(`data: ${JSON.stringify({ ...session, selectedObjectId: selectedObjects.get(session.id) ?? null })}\n\n`)
 }
 
 async function persistSessions(nextSessions, nextDisplaySessionId) {
@@ -141,7 +147,8 @@ if (sessions.length === 0) {
   displaySessionId = sessions[0].id
   await persistSessions(sessions, displaySessionId)
 } else if (sessions.some((session) => Array.isArray(session.items)
-  && session.items.some((item) => item && item.type === 'object' && item.areaEffect === 'Code'))) {
+  && (session.items.some((item) => item && item.type === 'object' && item.areaEffect === 'Code')
+    || session.items.findIndex((item) => item && item.type === 'grid' && item.id === 'grid') > 0))) {
   sessions = sessions.map((session) => Array.isArray(session.items)
     ? { ...session, items: normalizeItems(session.items) }
     : session)
@@ -161,6 +168,34 @@ async function readJsonBody(request) {
   } catch {
     throw httpError(400, 'Request body must be valid JSON')
   }
+}
+
+function launchPiDisplay() {
+  if (!kioskSocketPath) throw httpError(503, 'Pi display launcher is not configured')
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(kioskSocketPath)
+    let response = ''
+    socket.setEncoding('utf8')
+    socket.setTimeout(5000, () => socket.destroy(new Error('Pi display launcher timed out')))
+    socket.on('connect', () => socket.write('launch\n'))
+    socket.on('data', (chunk) => {
+      response += chunk
+      if (response.length > 4096) socket.destroy(new Error('Invalid response from Pi display launcher'))
+      else if (response.includes('\n')) socket.end()
+    })
+    socket.on('error', (error) => reject(httpError(503, `Pi display launcher unavailable: ${error.message}`)))
+    socket.on('end', () => {
+      let result
+      try {
+        result = JSON.parse(response.trim())
+      } catch {
+        reject(httpError(502, 'Invalid response from Pi display launcher'))
+        return
+      }
+      if (result?.ok === true) resolve()
+      else reject(httpError(503, typeof result?.error === 'string' ? result.error : 'Pi display launch failed'))
+    })
+  })
 }
 
 function isValidSessionState(value, previous) {
@@ -183,6 +218,7 @@ function isValidSessionState(value, previous) {
     || (value.displayAreaStyle !== undefined && !displayFillStyles.has(value.displayAreaStyle))
     || (value.displayGridStyle !== undefined && !displayGridStyles.has(value.displayGridStyle))
     || (value.displayGridLabels !== undefined && typeof value.displayGridLabels !== 'boolean')
+    || (value.displaySelectedObject !== undefined && typeof value.displaySelectedObject !== 'boolean')
     || (value.displayGridColor !== undefined && (typeof value.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.displayGridColor)))
     || (value.displayGridLineWidth !== undefined && (
       !Number.isInteger(value.displayGridLineWidth)
@@ -246,6 +282,21 @@ function isValidSessionState(value, previous) {
 }
 
 async function handleApiRequest(request, response, url) {
+  if (url.pathname === '/api/pi-display-launch') {
+    if (request.method !== 'POST') {
+      response.setHeader('Allow', 'POST')
+      sendJson(response, 405, { error: 'Method not allowed' })
+      return
+    }
+    const origin = `${tlsOptions ? 'https' : 'http'}://${request.headers.host}`
+    if (request.headers.origin !== origin || request.headers['content-type'] !== 'application/json') {
+      throw httpError(403, 'Display launch requires a same-origin request')
+    }
+    await launchPiDisplay()
+    sendJson(response, 200, { ok: true })
+    return
+  }
+
   if (url.pathname === '/api/display-events') {
     if (request.method !== 'GET') {
       response.setHeader('Allow', 'GET')
@@ -310,6 +361,28 @@ async function handleApiRequest(request, response, url) {
     return
   }
 
+  const selectionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/selection$/)
+  if (selectionMatch) {
+    if (request.method !== 'PUT') {
+      response.setHeader('Allow', 'PUT')
+      sendJson(response, 405, { error: 'Method not allowed' })
+      return
+    }
+    const sessionId = decodeURIComponent(selectionMatch[1])
+    const body = await readJsonBody(request)
+    if (!body || (body.id !== null && (typeof body.id !== 'string' || body.id.length === 0 || body.id.length > 200))) {
+      throw httpError(400, 'Selected object ID must be a non-empty string or null')
+    }
+    if (!sessions.some((session) => session.id === sessionId)) throw httpError(404, 'Session not found')
+    if (body.id === null) selectedObjects.delete(sessionId)
+    else selectedObjects.set(sessionId, body.id)
+    if (sessionId === displaySessionId) {
+      for (const client of displayClients) sendDisplaySession(client, displaySession())
+    }
+    sendJson(response, 200, { id: body.id })
+    return
+  }
+
   const match = url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
   if (!match) {
     sendJson(response, 404, { error: 'Session endpoint not found' })
@@ -345,6 +418,7 @@ async function handleApiRequest(request, response, url) {
         displayAreaStyle: merged.displayAreaStyle,
         displayGridStyle: merged.displayGridStyle,
         displayGridLabels: merged.displayGridLabels,
+        displaySelectedObject: merged.displaySelectedObject,
         displayGridColor: merged.displayGridColor,
         displayGridLineWidth: merged.displayGridLineWidth,
         items: merged.items,
@@ -374,6 +448,7 @@ async function handleApiRequest(request, response, url) {
         },
       }
     })
+    selectedObjects.delete(sessionId)
     sendJson(response, 200, result)
     return
   }
@@ -430,7 +505,7 @@ let vite
 const handleRequest = (request, response) => {
   let url
   try {
-    url = new URL(request.url || '/', `${tlsOptions ? 'https' : 'http'}://${host}`)
+    url = new URL(request.url || '/', `${tlsOptions ? 'https' : 'http'}://${request.headers.host || host}`)
   } catch {
     sendJson(response, 400, { error: 'Invalid request URL' })
     return

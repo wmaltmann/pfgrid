@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 
@@ -629,6 +629,17 @@ function getLineTemplate(item: ObjectItem, templates: LineTemplate[]) {
   })
 }
 
+function rotationChanges(item: ObjectItem, grid: GridDimensions, step: number) {
+  if (item.areaEffect === 'Cone') {
+    const index = getConeOrientation(item)
+    const orientation = CONE_ORIENTATIONS[(index + step + CONE_ORIENTATIONS.length) % CONE_ORIENTATIONS.length]
+    return { coneDirection: orientation.direction, coneCorner: orientation.corner }
+  }
+  const templates = getLineTemplates(item.distance ?? 5, grid)
+  const index = templates.indexOf(getLineTemplate(item, templates))
+  return { lineAngle: templates[(index + step + templates.length) % templates.length].angle }
+}
+
 function getLineCells(item: ObjectItem, grid: GridDimensions, position: GridPosition, size: number) {
   const template = getLineTemplate(item, getLineTemplates(item.distance ?? 5, grid))
   const angle = template.angle * Math.PI / 180
@@ -668,6 +679,7 @@ type EditorSession = SessionSummary & {
   displayGridColor?: string
   displayGridLineWidth?: number
   displayGridLabels?: boolean
+  displaySelectedObject?: boolean
 }
 
 type SessionChanges = {
@@ -682,6 +694,7 @@ type SessionChanges = {
   displayGridColor?: string
   displayGridLineWidth?: number
   displayGridLabels?: boolean
+  displaySelectedObject?: boolean
 }
 
 function getErrorMessage(error: unknown) {
@@ -911,22 +924,75 @@ function ItemsPanel({
   selectedItemId,
   onSelectItem,
   onAddItem,
+  onReorder,
 }: {
   items: EditorItem[]
   selectedItemId: string
   onSelectItem: (id: string) => void
   onAddItem: () => void
+  onReorder: (sourceId: string, targetId: string | null, after: boolean) => void
 }) {
+  const [draggedId, setDraggedId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ id: string | null, after: boolean } | null>(null)
+  const dropAfter = (event: DragEvent<HTMLLIElement>, item: EditorItem | null) => {
+    if (!item || item.type === 'grid') return true
+    const bounds = event.currentTarget.getBoundingClientRect()
+    return event.clientX >= bounds.left + bounds.width / 2
+  }
+  const dragOver = (event: DragEvent<HTMLLIElement>, item: EditorItem | null) => {
+    if (!draggedId) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    const id = item?.id ?? null
+    const after = dropAfter(event, item)
+    setDropTarget((current) => current?.id === id && current.after === after ? current : { id, after })
+  }
+  const drop = (event: DragEvent<HTMLLIElement>, item: EditorItem | null) => {
+    if (!draggedId) return
+    event.preventDefault()
+    onReorder(draggedId, item?.id ?? null, dropAfter(event, item))
+    setDraggedId(null)
+    setDropTarget(null)
+  }
+  const dragLeave = (event: DragEvent<HTMLLIElement>) => {
+    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null)
+  }
+
   return (
     <aside className="items-panel panel" aria-label="Items">
       <ul className="item-list" aria-label="Grid items">
-        {items.map((item) => (
-          <li key={item.id}>
+        {items.map((item, index) => (
+          <li
+            key={item.id}
+            draggable={item.type === 'object'}
+            className={[
+              draggedId === item.id ? 'item-dragging' : '',
+              dropTarget?.id === item.id ? (dropTarget.after ? 'item-drop-after' : 'item-drop-before') : '',
+            ].filter(Boolean).join(' ') || undefined}
+            onDragStart={item.type === 'object' ? (event) => {
+              event.dataTransfer.effectAllowed = 'move'
+              event.dataTransfer.setData('text/plain', item.id)
+              setDraggedId(item.id)
+            } : undefined}
+            onDragOver={(event) => dragOver(event, item)}
+            onDragLeave={dragLeave}
+            onDrop={(event) => drop(event, item)}
+            onDragEnd={() => { setDraggedId(null); setDropTarget(null) }}
+          >
             <button
               className="item-button"
               type="button"
               aria-pressed={item.id === selectedItemId}
+              aria-keyshortcuts={item.type === 'object' ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
+              title={item.type === 'object' ? 'Drag to reorder, or use Alt+Left/Right' : undefined}
               onClick={() => onSelectItem(item.id)}
+              onKeyDown={item.type === 'object' ? (event) => {
+                if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+                  || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+                event.preventDefault()
+                const next = event.key === 'ArrowLeft' ? items[index - 1] : items[index + 1]
+                if (next?.type === 'object') onReorder(item.id, next.id, event.key === 'ArrowRight')
+              } : undefined}
             >
               <span
                 className={`item-icon${item.type === 'object' ? ' object-item-icon' : ''}`}
@@ -939,7 +1005,12 @@ function ItemsPanel({
             </button>
           </li>
         ))}
-        <li>
+        <li
+          className={dropTarget && dropTarget.id === null ? 'item-drop-before' : undefined}
+          onDragOver={(event) => dragOver(event, null)}
+          onDragLeave={dragLeave}
+          onDrop={(event) => drop(event, null)}
+        >
           <button className="add-item-button" type="button" aria-label="Add item" onClick={onAddItem}>+</button>
         </li>
       </ul>
@@ -1057,6 +1128,11 @@ function GridProperties({
           <input type="checkbox" checked={session.displayGridLabels ?? false}
             onChange={(event) => onUpdate({ displayGridLabels: event.currentTarget.checked })} />
           Show grid coordinates
+        </label>
+        <label className="display-label-toggle">
+          <input type="checkbox" checked={session.displaySelectedObject ?? false}
+            onChange={(event) => onUpdate({ displaySelectedObject: event.currentTarget.checked })} />
+          Show red X on selected object
         </label>
       </fieldset>
     </>
@@ -1225,18 +1301,7 @@ function ObjectProperties({
     [item.areaEffect, item.distance, grid.cellSize, grid.width, grid.height],
   )
 
-  const rotateCone = (step: number) => {
-    const index = getConeOrientation(item)
-    const orientation = CONE_ORIENTATIONS[(index + step + CONE_ORIENTATIONS.length) % CONE_ORIENTATIONS.length]
-    onPropertiesChange(item.id, { coneDirection: orientation.direction, coneCorner: orientation.corner })
-  }
-
-  const rotateLine = (step: number) => {
-    const current = getLineTemplate(item, lineTemplates)
-    const index = lineTemplates.indexOf(current)
-    const next = lineTemplates[(index + step + lineTemplates.length) % lineTemplates.length]
-    onPropertiesChange(item.id, { lineAngle: next.angle })
-  }
+  const rotate = (step: number) => onPropertiesChange(item.id, rotationChanges(item, grid, step))
 
   return (
     <>
@@ -1370,14 +1435,14 @@ function ObjectProperties({
         <RotationControl
           kind="Cone"
           label={`${DIRECTIONS.find((direction) => direction.value === CONE_ORIENTATIONS[getConeOrientation(item)].direction)!.label} · ${BURST_CORNERS.find((corner) => corner.value === CONE_ORIENTATIONS[getConeOrientation(item)].corner)!.label}`}
-          onRotate={rotateCone}
+          onRotate={rotate}
         />
       )}
       {item.areaEffect === 'Line' && (
         <RotationControl
           kind="Line"
           label={`${Math.round(getLineTemplate(item, lineTemplates).angle * 100) / 100}° clockwise from north`}
-          onRotate={rotateLine}
+          onRotate={rotate}
         />
       )}
       <div className="object-property-control">
@@ -1406,6 +1471,7 @@ function EditorPage({
   onSessionDelete,
   displaySessionId,
   onSetDisplaySession,
+  onLaunchPiDisplay,
 }: {
   session: EditorSession
   isBusy: boolean
@@ -1414,6 +1480,7 @@ function EditorPage({
   onSessionDelete: () => void
   displaySessionId: string | null
   onSetDisplaySession: () => void
+  onLaunchPiDisplay: () => void
 }) {
   const { cellSize, items } = session
   const grid = sessionGrid(session)
@@ -1423,6 +1490,26 @@ function EditorPage({
   })
   const selectedItem = items.find((item) => item.id === selectedItemId)
   const { columns, rows } = gridCounts(grid)
+  const selectionQueue = useRef<Promise<void>>(Promise.resolve())
+  const [selectionError, setSelectionError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const operation = selectionQueue.current.catch(() => undefined).then(async () => {
+      await apiRequest(`/api/sessions/${encodeURIComponent(session.id)}/selection`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: selectedItemId === 'grid' ? null : selectedItemId }),
+      })
+    })
+    selectionQueue.current = operation
+    void operation.then(() => {
+      if (active) setSelectionError(null)
+    }).catch((error) => {
+      if (active) setSelectionError(`Unable to update display selection: ${getErrorMessage(error)}`)
+    })
+    return () => { active = false }
+  }, [session.id, selectedItemId])
 
   const selectItem = useCallback((id: string) => {
     setSelectedItemId(id)
@@ -1455,6 +1542,23 @@ function EditorPage({
         event.preventDefault()
         selectItem(items[(index + step + items.length) % items.length].id)
         return
+      }
+
+      if (selectedItem?.type === 'object') {
+        if (event.key === 'Insert') {
+          event.preventDefault()
+          const index = AREA_EFFECTS.indexOf(selectedItem.areaEffect ?? 'Emanation')
+          const areaEffect = AREA_EFFECTS[(index + 1) % AREA_EFFECTS.length]
+          onUpdate({ items: items.map((item) => item.id === selectedItem.id ? { ...selectedItem, areaEffect } : item) })
+          return
+        }
+        if ((event.key === 'Home' || event.key === 'End')
+          && (selectedItem.areaEffect === 'Cone' || selectedItem.areaEffect === 'Line')) {
+          event.preventDefault()
+          const changes = rotationChanges(selectedItem, grid, event.key === 'Home' ? -1 : 1)
+          onUpdate({ items: items.map((item) => item.id === selectedItem.id ? { ...selectedItem, ...changes } : item) })
+          return
+        }
       }
 
       const direction = {
@@ -1540,14 +1644,29 @@ function EditorPage({
     if (selectedItemId === id) selectItem('grid')
   }
 
+  const reorderItems = (sourceId: string, targetId: string | null, after: boolean) => {
+    const sourceIndex = items.findIndex((item) => item.id === sourceId && item.type === 'object')
+    if (sourceIndex < 0 || sourceId === targetId) return
+    const reordered = items.slice()
+    const [source] = reordered.splice(sourceIndex, 1)
+    const targetIndex = targetId === null ? reordered.length : reordered.findIndex((item) => item.id === targetId)
+    if (targetIndex < 0) return
+    const insertionIndex = targetId === null ? targetIndex : Math.max(1, targetIndex + (after ? 1 : 0))
+    reordered.splice(insertionIndex, 0, source)
+    if (reordered.every((item, index) => item.id === items[index].id)) return
+    onUpdate({ items: reordered })
+  }
+
   return (
     <main className="editor-page" aria-busy={isBusy} inert={isBusy}>
+      {selectionError && <p className="session-error" role="alert">{selectionError}</p>}
       <div className="editor-layout">
         <ItemsPanel
           items={items}
           selectedItemId={selectedItemId}
           onSelectItem={selectItem}
           onAddItem={addObjectItem}
+          onReorder={reorderItems}
         />
         <section className="workspace panel" aria-label="Canvas preview">
           <div className="canvas-stage">
@@ -1589,7 +1708,7 @@ function EditorPage({
           </div>
           <footer className="workspace-footer"><span>{grid.width} × {grid.height} px</span><span>{columns} × {rows} cells</span></footer>
         </section>
-        <aside className="properties-panel panel has-delete-button has-secondary-button" aria-label="Properties">
+        <aside className={`properties-panel panel has-delete-button has-secondary-button${selectedItem.type === 'grid' ? ' has-tertiary-button' : ''}`} aria-label="Properties">
           {selectedItem.type === 'object' && (
             <>
               <button
@@ -1615,6 +1734,18 @@ function EditorPage({
           )}
           {selectedItem.type === 'grid' && (
             <>
+              <button
+                className="launch-display-button"
+                type="button"
+                aria-label="Open full-screen display on Pi"
+                title="Open full-screen display on Pi"
+                disabled={isBusy}
+                onClick={onLaunchPiDisplay}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+                </svg>
+              </button>
               <button
                 className="display-session-button"
                 type="button"
@@ -1668,6 +1799,7 @@ function EditorApp() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [displaySessionId, setDisplaySessionId] = useState<string | null>(null)
   const [displayStatusError, setDisplayStatusError] = useState<string | null>(null)
+  const [piDisplayStatus, setPiDisplayStatus] = useState<string | null>(null)
 
   const enqueueSave = useCallback((session: EditorSession) => {
     const operation = saveQueue.current.catch(() => undefined).then(async () => {
@@ -1680,6 +1812,7 @@ function EditorApp() {
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
           displayGridLabels: session.displayGridLabels,
+          displaySelectedObject: session.displaySelectedObject,
         }),
       })
     })
@@ -1917,6 +2050,31 @@ function EditorApp() {
     }
   }
 
+  const launchPiDisplay = async () => {
+    if (isLoading || isSwitching || !activeSessionRef.current) return
+    setIsSwitching(true)
+    setErrorMessage(null)
+    setPiDisplayStatus(null)
+    try {
+      try {
+        await flushActiveSession()
+      } catch (error) {
+        setSaveStatus('Save failed')
+        throw error
+      }
+      await apiRequest('/api/pi-display-launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      setPiDisplayStatus('Full-screen display launched on the Pi.')
+    } catch (error) {
+      setErrorMessage(`Unable to open full-screen display: ${getErrorMessage(error)}`)
+    } finally {
+      setIsSwitching(false)
+    }
+  }
+
   const isBusy = isLoading || isSwitching
   return (
     <>
@@ -1935,6 +2093,7 @@ function EditorApp() {
       {displayStatusError && (
         <p className="session-error" role="alert">{displayStatusError}</p>
       )}
+      {piDisplayStatus && <p className="session-message" role="status">{piDisplayStatus}</p>}
       {isLoading && <p className="session-message">Loading sessions…</p>}
       {!isLoading && !activeSession && (
         <p className="session-error" role="alert">No session is available.</p>
@@ -1949,6 +2108,7 @@ function EditorApp() {
           onSessionDelete={deleteSession}
           displaySessionId={displaySessionId}
           onSetDisplaySession={setDisplaySession}
+          onLaunchPiDisplay={launchPiDisplay}
         />
       )}
     </>
@@ -1956,7 +2116,7 @@ function EditorApp() {
 }
 
 function DisplayApp() {
-  const [session, setSession] = useState<EditorSession | null>(null)
+  const [session, setSession] = useState<(EditorSession & { selectedObjectId?: string | null }) | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
   useEffect(() => {
@@ -1982,6 +2142,8 @@ function DisplayApp() {
         || ('displayGridLineWidth' in loaded && (typeof loaded.displayGridLineWidth !== 'number'
           || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 100))
         || ('displayGridLabels' in loaded && typeof loaded.displayGridLabels !== 'boolean')
+        || ('displaySelectedObject' in loaded && typeof loaded.displaySelectedObject !== 'boolean')
+        || ('selectedObjectId' in loaded && loaded.selectedObjectId !== null && typeof loaded.selectedObjectId !== 'string')
         || ('gridWidth' in loaded && (typeof loaded.gridWidth !== 'number' || !Number.isInteger(loaded.gridWidth)
           || loaded.gridWidth < 1 || loaded.gridWidth > MAX_GRID_DIMENSION))
         || ('gridHeight' in loaded && (typeof loaded.gridHeight !== 'number' || !Number.isInteger(loaded.gridHeight)
@@ -1990,7 +2152,7 @@ function DisplayApp() {
         setErrorMessage('Unable to load display: the server sent invalid data')
         return
       }
-      const next = loaded as EditorSession
+      const next = loaded as EditorSession & { selectedObjectId?: string | null }
       setSession(next)
       setErrorMessage(null)
     }
@@ -2005,24 +2167,45 @@ function DisplayApp() {
   const objectOpacity = DISPLAY_FILL_OPACITY[objectStyle]
   const areaOpacity = DISPLAY_FILL_OPACITY[session?.displayAreaStyle ?? 'outline']
   const areas = session && grid && getAreaGeometry(session.items, grid, true, objectStyle !== 'fill', areaOpacity > 0)
+  const selectedObject = session?.displaySelectedObject
+    ? session.items.find((item): item is ObjectItem => item.type === 'object'
+      && item.id === session.selectedObjectId && item.visible !== false && item.position !== null)
+    : undefined
+  const selection = selectedObject?.position && grid ? {
+    x: selectedObject.position.column * grid.cellSize,
+    y: selectedObject.position.row * grid.cellSize,
+    size: OBJECT_SIZE_CELLS[selectedObject.size ?? 'S/M'] * grid.cellSize,
+  } : null
   return (
     <>
       {session && grid && areas && (
         <div className="display-viewport" style={{ minWidth: grid.width, minHeight: grid.height }}>
-          <GridCanvas
-            grid={grid}
-            gridStyle={session.displayGridStyle}
-            gridColor={session.displayGridColor}
-            gridLineWidth={session.displayGridLineWidth}
-            showLabels={session.displayGridLabels}
-            cellColors={getCellColors(session.items, grid, true, session.displayObjectStyle)}
-            objectOpacity={objectOpacity}
-            areaColors={areas.fills}
-            areaOpacity={areaOpacity}
-            cellEdges={areas.edges}
-            burstMarkers={getBurstMarkers(session.items, grid, true)}
-            fixed
-          />
+          <div className="display-grid-container" style={{ width: grid.width, height: grid.height }}>
+            <GridCanvas
+              grid={grid}
+              gridStyle={session.displayGridStyle}
+              gridColor={session.displayGridColor}
+              gridLineWidth={session.displayGridLineWidth}
+              showLabels={session.displayGridLabels}
+              cellColors={getCellColors(session.items, grid, true, session.displayObjectStyle)}
+              objectOpacity={objectOpacity}
+              areaColors={areas.fills}
+              areaOpacity={areaOpacity}
+              cellEdges={areas.edges}
+              burstMarkers={getBurstMarkers(session.items, grid, true)}
+              fixed
+            />
+            {selection && (
+              <svg className="display-selection" width={grid.width} height={grid.height} aria-hidden="true">
+                <g stroke="#ff0000" strokeWidth={Math.max(2, grid.cellSize * 0.08)} strokeLinecap="round">
+                  <line x1={selection.x + selection.size * 0.1} y1={selection.y + selection.size * 0.1}
+                    x2={selection.x + selection.size * 0.9} y2={selection.y + selection.size * 0.9} />
+                  <line x1={selection.x + selection.size * 0.9} y1={selection.y + selection.size * 0.1}
+                    x2={selection.x + selection.size * 0.1} y2={selection.y + selection.size * 0.9} />
+                </g>
+              </svg>
+            )}
+          </div>
         </div>
       )}
       {errorMessage && <p className="display-error" role="alert">{errorMessage}</p>}

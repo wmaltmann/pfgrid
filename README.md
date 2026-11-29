@@ -51,6 +51,12 @@ other overlapping effects can still cover it.
 These settings do not affect the editor and are saved with the session. Older
 sessions default to a full white grid with 1px lines, filled objects, and
 outline-only areas.
+**Show red X on selected object** adds a red X over the selected visible, placed
+object on the display. It is off by default and covers the object's footprint,
+including Burst objects; selecting Grid, hiding the object, or removing its
+position hides the X. Selection follows the most recent editor selection for
+that session, remains available while the server is running, and resets when
+the server restarts. Multiple editors share the most recent selection.
 
 Grid settings and item data are saved in server-side sessions. Use the session
 selector in the editor navigation to switch sessions, or press `+` to create a
@@ -61,6 +67,12 @@ the display. Hold the trash icon in Grid properties for 3 seconds to delete
 the current session and all its items. The editor switches to another session;
 deleting the active display session selects another for display, and deleting
 the last session creates a fresh default session.
+Drag object items to reorder them, or focus an object in the item list and use
+Alt+Left/Right. Grid stays first. The order is saved with the session and also
+determines the order of colors when objects or areas overlap.
+The full-screen icon in Grid properties opens the active display session in
+Chromium kiosk mode on the hosting Raspberry Pi; it does not change which
+session is active. The editor remains open on the device used to click it.
 Object items store their name, color, optional grid position, distance, area of
 effect, and size. Distance defaults to 5 and accepts multiples of 5 starting
 at 5, with no upper limit. Area of effect defaults to Emanation and can be set
@@ -69,7 +81,10 @@ Older objects without these properties show the same defaults; the former Code
 area-of-effect value is treated as Cone.
 With an object selected, click a cell to set its position (for example, `1A`).
 Use the arrow keys to move a placed object one cell at a time; Page Up and Page
-Down cycle through the item list, including Grid. Keyboard shortcuts do not
+Down cycle through the item list, including Grid. Insert cycles the selected
+object's area effect through Off, Emanation, Burst, Cone, and Line. For Cone
+and Line, Home rotates counterclockwise and End rotates clockwise by one step.
+Keyboard shortcuts do not
 interfere with form controls. Objects cannot be moved beyond the grid, although
 an already clipped object can be moved back into it. On very dense grids, focus
 the canvas and use the arrow keys and Enter to place an unplaced object.
@@ -131,7 +146,7 @@ bash setup-pi.sh
 
 Use your actual clone path if it differs from `~/pfgrid`. The installer requires
 internet access and sudo. It installs a private Node.js runtime, installs
-dependencies, builds pfGRID, and enables a systemd service that starts at boot.
+dependencies and Chromium, builds pfGRID, and enables a systemd service that starts at boot.
 It supports 32-bit armhf and 64-bit arm64. Running it again rebuilds the same
 installation, briefly stopping its service. `npm ci` replaces `node_modules`;
 existing session data is retained. If a rebuild fails, the service stays
@@ -149,6 +164,15 @@ the app, updates the service configuration and restarts the service; it skips
 the system package installation. It rebuilds even if the code has not changed.
 The display is briefly unavailable during the update, and session data is retained.
 
+The full-screen button requires Raspberry Pi OS with a graphical desktop and
+the installation user logged in. Setup installs a desktop autostart helper;
+log out and back in after installing or updating to start the current helper.
+The Pi's Chromium uses a separate pfGRID profile and opens the active display
+at `https://127.0.0.1/` in kiosk mode. The helper pins the installation's
+self-signed certificate public key for Chromium. If it is unavailable, the
+editor reports an error instead of opening a display locally. To exit kiosk
+mode on the Pi, use Alt+F4.
+
 The service listens on HTTPS port 443 on all interfaces; port 80 is no longer
 used. Run `hostname -I` on the Pi to find its IPv4 address, then open
 `https://PI_IP/` for the display or `https://PI_IP/editor` for the editor from
@@ -165,7 +189,7 @@ backup and rerun `bash update-pi.sh` to generate a replacement. Existing
 certificates are otherwise retained across updates. Protect the private key.
 
 HTTPS encrypts traffic but does not add authentication: anyone who can reach
-the app can view and change sessions. Use it only on a trusted network; do not
+the app can view and change sessions and launch the Pi display. Use it only on a trusted network; do not
 expose it directly to the internet. View service logs with
 `journalctl -u pfgrid -n 50`.
 

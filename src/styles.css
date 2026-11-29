@@ -34,6 +34,8 @@ h2 { font-size: 14px; font-weight: 600; }
 h3 { font-size: 12px; font-weight: 500; margin: 28px 0 14px; }
 .grid-canvas { position: relative; display: grid; width: 100%; height: 100%; border-spacing: 0; background: #11141c; }
 .display-viewport { display: flex; width: 100%; height: 100dvh; }
+.display-grid-container { position: relative; flex-shrink: 0; margin: auto; overflow: hidden; }
+.display-selection { position: absolute; z-index: 4; inset: 0; pointer-events: none; }
 .display-table { flex-shrink: 0; margin: auto; }
 .display-error { position: fixed; z-index: 1; top: 12px; left: 12px; padding: 8px 12px; border-radius: 5px; background: #352329; color: #f29a9a; font-size: 12px; }
 .grid-full::after, .grid-outline::after { content: ''; position: absolute; inset: 0; border: var(--grid-line-width) solid var(--grid-color); pointer-events: none; }
@@ -80,6 +82,7 @@ h3 { font-size: 12px; font-weight: 500; margin: 28px 0 14px; }
 .properties-panel { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 16px 24px; padding: 12px 16px; overflow: auto; }
 .properties-panel.has-delete-button { padding-right: 56px; }
 .properties-panel.has-secondary-button { padding-right: 96px; }
+.properties-panel.has-tertiary-button { padding-right: 136px; }
 .panel-description { color: #8d93a6; font-size: 11px; margin-top: 8px; }
 .property-group { display: flex; align-items: center; gap: 12px; }
 .add-item-button { flex: 0 0 auto; width: 32px; height: 32px; border: 0; border-radius: 7px; background: transparent; color: #bfc2d0; cursor: pointer; font-size: 20px; line-height: 1; }
@@ -89,6 +92,9 @@ h3 { font-size: 12px; font-weight: 500; margin: 28px 0 14px; }
 .item-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .item-list li { flex: 0 0 auto; max-width: 100%; }
 .item-button { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 8px 12px; font-size: 12px; white-space: nowrap; }
+.item-dragging { opacity: .5; }
+.item-drop-before { box-shadow: -3px 0 #b7a4fc; }
+.item-drop-after { box-shadow: 3px 0 #b7a4fc; }
 .item-name { overflow: hidden; text-overflow: ellipsis; }
 .item-button[aria-pressed='true'] { border-color: #62548e; background: #2a253d; color: #d3c9ff; }
 .item-icon { flex: 0 0 16px; width: 16px; color: #b7a4fc; text-align: center; }
@@ -140,11 +146,12 @@ dl { margin: 0; }
 .color-swatch span { grid-area: 1 / 1; width: 100%; height: 100%; }
 .color-swatch[aria-pressed='true']::after { content: '✓'; grid-area: 1 / 1; color: #fff; font-size: 15px; font-weight: 700; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 .color-swatch:focus-visible span { outline: 2px solid #fff; outline-offset: -4px; box-shadow: inset 0 0 0 3px #111; }
-.visibility-object-button, .display-session-button { position: absolute; top: 12px; right: 52px; display: grid; place-items: center; width: 32px; height: 32px; padding: 6px; border: 1px solid #323746; border-radius: 6px; background: #202430; color: #c4cada; cursor: pointer; }
+.visibility-object-button, .display-session-button, .launch-display-button { position: absolute; top: 12px; right: 52px; display: grid; place-items: center; width: 32px; height: 32px; padding: 6px; border: 1px solid #323746; border-radius: 6px; background: #202430; color: #c4cada; cursor: pointer; }
+.launch-display-button { right: 92px; }
 .visibility-object-button[aria-pressed='false'] { color: #808496; }
 .display-session-button[aria-pressed='true'] { border-color: #8d7bd1; background: #2a253d; color: #d3c9ff; }
-.display-session-button:disabled { opacity: .5; cursor: not-allowed; }
-.visibility-object-button svg, .display-session-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.display-session-button:disabled, .launch-display-button:disabled { opacity: .5; cursor: not-allowed; }
+.visibility-object-button svg, .display-session-button svg, .launch-display-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .delete-object-button { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 32px; height: 32px; padding: 6px; overflow: hidden; border: 1px solid #55363a; border-radius: 6px; background: #352329; color: #e5a0a0; cursor: pointer; touch-action: none; user-select: none; }
 .delete-object-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .delete-hold-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: #f27b7b; transform: scaleX(0); transform-origin: left; animation: delete-hold 3s linear forwards; }
