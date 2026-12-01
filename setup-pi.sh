@@ -208,7 +208,7 @@ sleep 1
 for _ in {1..20}; do
   if systemctl is-active --quiet pfgrid.service \
     && curl -fsS --insecure --pinnedpubkey "$public_key_tmp" https://127.0.0.1/api/display-session >/dev/null; then
-    echo "pfGRID is running on HTTPS port 443. Use https://<pi-ip>/ from your network."
+    echo "pfGRID is running on HTTPS port 443. Use https://<pi-ip>/ for the editor or https://<pi-ip>/display for the display."
     echo "The certificate is self-signed; browsers will show a security warning."
     echo "Log in or log out and back in to the Pi desktop to start the display launcher."
     openssl x509 -in "$cert_path" -noout -fingerprint -sha256

@@ -2,7 +2,7 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type CSS
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 
-const isEditor = /^\/editor(?:\/[^/]+)?\/?$/.test(window.location.pathname)
+const isEditor = window.location.pathname === '/'
 const CANVAS_WIDTH = 1280
 const CANVAS_HEIGHT = 720
 const ACTIVE_SESSION_KEY = 'pfgrid.activeSessionId'
@@ -121,20 +121,18 @@ function gridTracks(extent: number, cellSize: number) {
   return `repeat(${Math.floor(extent / cellSize)}, minmax(0, 1fr))`
 }
 
-function objectIdFromPath() {
-  const match = window.location.pathname.match(/^\/editor\/([^/]+)\/?$/)
-  if (!match) return null
-  try {
-    return decodeURIComponent(match[1])
-  } catch {
-    return null
-  }
+function objectIdFromLocation() {
+  return new URLSearchParams(window.location.search).get('objectId')
 }
 
 function setEditorPath(objectId: string | null, replace = false) {
-  const path = objectId ? `/editor/${encodeURIComponent(objectId)}` : '/editor'
-  if (window.location.pathname === path) return
-  window.history[replace ? 'replaceState' : 'pushState'](null, '', `${path}${window.location.search}${window.location.hash}`)
+  const url = new URL(window.location.href)
+  url.pathname = '/'
+  if (objectId) url.searchParams.set('objectId', objectId)
+  else url.searchParams.delete('objectId')
+  const path = `${url.pathname}${url.search}${url.hash}`
+  if (`${window.location.pathname}${window.location.search}${window.location.hash}` === path) return
+  window.history[replace ? 'replaceState' : 'pushState'](null, '', path)
 }
 
 function AreaEdges({ edges }: { edges: CellEdges }) {
@@ -181,12 +179,12 @@ function Navigation({
 }) {
   return (
     <header className="app-header">
-      <a className="brand" href="/" aria-label="pfGRID home" onClick={onDisplay}>
+      <a className="brand" href="/" aria-label="pfGRID home">
         <span>pf<span className="brand-light">GRID</span></span>
       </a>
       <nav aria-label="Main navigation">
-        <a href="/" aria-current={!isEditor ? 'page' : undefined} onClick={onDisplay}>Display</a>
-        <a href="/editor" aria-current={isEditor ? 'page' : undefined}>Editor</a>
+        <a href="/display" aria-current={!isEditor ? 'page' : undefined} onClick={onDisplay}>Display</a>
+        <a href="/" aria-current={isEditor ? 'page' : undefined}>Editor</a>
       </nav>
       <div className="session-controls">
         <label className="visually-hidden" htmlFor="session-select">Session</label>
@@ -1484,7 +1482,7 @@ function EditorPage({
   const { cellSize, items } = session
   const grid = sessionGrid(session)
   const [selectedItemId, setSelectedItemId] = useState(() => {
-    const id = objectIdFromPath()
+    const id = objectIdFromLocation()
     return id && items.some((item) => item.type === 'object' && item.id === id) ? id : 'grid'
   })
   const selectedItem = items.find((item) => item.id === selectedItemId)
@@ -1516,15 +1514,15 @@ function EditorPage({
   }, [])
 
   useEffect(() => {
-    const selectFromPath = () => {
-      const id = objectIdFromPath()
+    const selectFromLocation = () => {
+      const id = objectIdFromLocation()
       const object = items.find((item) => item.type === 'object' && item.id === id)
       setSelectedItemId(object?.id ?? 'grid')
       if (!object) setEditorPath(null, true)
     }
-    selectFromPath()
-    window.addEventListener('popstate', selectFromPath)
-    return () => window.removeEventListener('popstate', selectFromPath)
+    selectFromLocation()
+    window.addEventListener('popstate', selectFromLocation)
+    return () => window.removeEventListener('popstate', selectFromLocation)
   }, [items])
 
   useEffect(() => {
@@ -2041,7 +2039,7 @@ function EditorApp() {
     try {
       await flushActiveSession()
       localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionRef.current.id)
-      window.location.assign('/')
+      window.location.assign('/display')
     } catch (error) {
       setSaveStatus('Save failed')
       setErrorMessage(`Unable to open display: ${getErrorMessage(error)}`)

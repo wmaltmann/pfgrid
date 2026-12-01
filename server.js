@@ -486,7 +486,7 @@ async function serveProductionFile(request, response, url) {
     content = await readFile(servedPath)
   } catch (error) {
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
-    if (extname(pathname) && !/^\/editor\/[^/]+\/?$/.test(url.pathname)) {
+    if (extname(pathname)) {
       sendJson(response, 404, { error: 'File not found' })
       return
     }

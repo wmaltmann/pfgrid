@@ -2,18 +2,18 @@
 
 A React + TypeScript app powered by Vite with two pages:
 
-- `/` displays the grid at its actual pixel dimensions (1280 × 720 by
+- `/display` displays the grid at its actual pixel dimensions (1280 × 720 by
   default). Smaller screens can scroll the grid without resizing it. The grid
   is centered horizontally and vertically in the viewport when it fits. It
   displays the server's active display session and receives live updates as
   saved data or the active session changes. It reconnects automatically if the
   server connection is interrupted.
-- `/editor` is a responsive editor layout with an item list, a canvas preview, and
+- `/` is a responsive editor layout with an item list, a canvas preview, and
   properties. The preview fits the available space while preserving the grid's
   aspect ratio. Column numbers and row letters appear on this view only. Panels
-  stack on smaller screens. Selecting an object changes the path to
-  `/editor/<object-id>`; reopening that path restores the selection in the
-  currently selected session. `/display` remains available as an alias for `/`.
+  stack on smaller screens. Selecting an object adds its ID to the `objectId`
+  query parameter; reopening that URL restores the selection in the currently
+  selected session.
 
 Cell height and width default to **40px** (32 columns × 18 rows). The editor starts
 with a `Grid` item; select it to view grid settings. Use `+` to add `object`
@@ -168,14 +168,16 @@ The full-screen button requires Raspberry Pi OS with a graphical desktop and
 the installation user logged in. Setup installs a desktop autostart helper;
 log out and back in after installing or updating to start the current helper.
 The Pi's Chromium uses a separate pfGRID profile and opens the active display
-at `https://127.0.0.1/` in kiosk mode. The helper pins the installation's
-self-signed certificate public key for Chromium. If it is unavailable, the
+at `https://127.0.0.1/display` in kiosk mode. The helper pins the installation's
+self-signed certificate public key for Chromium and uses a basic password store
+to avoid keyring unlock prompts. The dedicated kiosk profile should not be used
+to store passwords. If the certificate is unavailable, the
 editor reports an error instead of opening a display locally. To exit kiosk
 mode on the Pi, use Alt+F4.
 
 The service listens on HTTPS port 443 on all interfaces; port 80 is no longer
 used. Run `hostname -I` on the Pi to find its IPv4 address, then open
-`https://PI_IP/` for the display or `https://PI_IP/editor` for the editor from
+`https://PI_IP/display` for the display or `https://PI_IP/` for the editor from
 a device on the same network. Port 443 must be available and allowed through any
 firewall. Run the update script to update an existing service.
 

@@ -26,9 +26,10 @@ async function launch() {
     '--kiosk',
     '--no-first-run',
     '--no-default-browser-check',
+    '--password-store=basic',
     `--user-data-dir=${profilePath}`,
     `--ignore-certificate-errors-spki-list=${pin}`,
-    'https://127.0.0.1/',
+    'https://127.0.0.1/display',
   ], { detached: true, stdio: 'ignore' })
   await new Promise((resolve, reject) => {
     child.once('error', reject)
