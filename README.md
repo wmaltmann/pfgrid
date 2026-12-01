@@ -60,8 +60,10 @@ that session, remains available while the server is running, and resets when
 the server restarts. Multiple editors share the most recent selection.
 
 Grid settings and item data are saved in server-side sessions. Use the session
-selector in the editor navigation to switch sessions, or press `+` to create a
-new one. In Grid properties, click the session name to edit it. Changes save
+selector in the editor navigation to switch sessions, or press **Create Session**
+to create a new one. **Export** downloads the selected session as JSON;
+**Import** adds a JSON session as a new session and selects it for editing
+without changing the active display session. In Grid properties, click the session name to edit it. Changes save
 automatically. Use the monitor icon in Grid properties to make that session
 active on all displays; selecting a session for editing alone does not change
 the display. A purple dot in the session selector marks the active display session.
@@ -75,6 +77,7 @@ determines the order of colors when objects or areas overlap.
 The full-screen icon in Grid properties opens the active display session in
 Chromium kiosk mode on the hosting Raspberry Pi; it does not change which
 session is active. The editor remains open on the device used to click it.
+The Display navigation link opens the display in a new tab after saving.
 Object items store their name, color, optional grid position, distance, area of
 effect, and size. Distance defaults to 5 and accepts multiples of 5 starting
 at 5, with no upper limit. Area of effect defaults to Emanation and can be set

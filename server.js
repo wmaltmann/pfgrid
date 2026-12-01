@@ -293,6 +293,24 @@ function isValidSessionState(value, previous) {
   return gridCount === 1
 }
 
+function sessionFields(state) {
+  return {
+    name: state.name.trim(),
+    cellSize: state.cellSize,
+    gridWidth: state.gridWidth,
+    gridHeight: state.gridHeight,
+    displayObjectStyle: state.displayObjectStyle,
+    displayAreaStyle: state.displayAreaStyle,
+    displayGridStyle: state.displayGridStyle,
+    displayGridLabels: state.displayGridLabels,
+    displaySelectedObject: state.displaySelectedObject,
+    displayGridColor: state.displayGridColor,
+    displayGridLineWidth: state.displayGridLineWidth,
+    displayOutlineLineWidth: state.displayOutlineLineWidth,
+    items: state.items,
+  }
+}
+
 async function handleApiRequest(request, response, url) {
   if (url.pathname === '/api/pi-display-launch') {
     if (request.method !== 'POST') {
@@ -373,6 +391,23 @@ async function handleApiRequest(request, response, url) {
     return
   }
 
+  if (url.pathname === '/api/sessions/import') {
+    if (request.method !== 'POST') {
+      response.setHeader('Allow', 'POST')
+      sendJson(response, 405, { error: 'Method not allowed' })
+      return
+    }
+    const state = await readJsonBody(request)
+    if (state && Array.isArray(state.items)) state.items = normalizeItems(state.items)
+    if (!isValidSessionState(state, state)) throw httpError(400, 'Session data is invalid')
+    const session = await updateSessions((currentSessions) => {
+      const imported = { id: randomUUID(), ...sessionFields(state), updatedAt: new Date().toISOString() }
+      return { nextSessions: [...currentSessions, imported], result: imported }
+    })
+    sendJson(response, 201, session)
+    return
+  }
+
   const selectionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/selection$/)
   if (selectionMatch) {
     if (request.method !== 'PUT') {
@@ -422,19 +457,7 @@ async function handleApiRequest(request, response, url) {
       if (!isValidSessionState(merged, current)) throw httpError(400, 'Session data is invalid')
       const updated = {
         ...current,
-        name: merged.name.trim(),
-        cellSize: merged.cellSize,
-        gridWidth: merged.gridWidth,
-        gridHeight: merged.gridHeight,
-        displayObjectStyle: merged.displayObjectStyle,
-        displayAreaStyle: merged.displayAreaStyle,
-        displayGridStyle: merged.displayGridStyle,
-        displayGridLabels: merged.displayGridLabels,
-        displaySelectedObject: merged.displaySelectedObject,
-        displayGridColor: merged.displayGridColor,
-        displayGridLineWidth: merged.displayGridLineWidth,
-        displayOutlineLineWidth: merged.displayOutlineLineWidth,
-        items: merged.items,
+        ...sessionFields(merged),
         updatedAt: new Date().toISOString(),
       }
       const nextSessions = currentSessions.slice()

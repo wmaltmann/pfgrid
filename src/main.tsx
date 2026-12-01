@@ -168,6 +168,8 @@ function Navigation({
   saveStatus,
   onSessionChange,
   onCreateSession,
+  onImportSession,
+  onExportSession,
   onDisplay,
 }: {
   sessions: SessionSummary[]
@@ -177,15 +179,18 @@ function Navigation({
   saveStatus: string
   onSessionChange: (sessionId: string) => void
   onCreateSession: () => void
+  onImportSession: (file: File) => void
+  onExportSession: () => void
   onDisplay: (event: MouseEvent<HTMLAnchorElement>) => void
 }) {
+  const importInput = useRef<HTMLInputElement>(null)
   return (
     <header className="app-header">
       <a className="brand" href="/" aria-label="pfGRID home">
         <span>pf<span className="brand-light">GRID</span></span>
       </a>
       <nav aria-label="Main navigation">
-        <a href="/display" aria-current={!isEditor ? 'page' : undefined} onClick={onDisplay}>Display</a>
+        <a href="/display" target="_blank" rel="noopener noreferrer" aria-current={!isEditor ? 'page' : undefined} onClick={onDisplay}>Display</a>
         <a href="/" aria-current={isEditor ? 'page' : undefined}>Editor</a>
       </nav>
       <div className="session-controls">
@@ -213,8 +218,18 @@ function Navigation({
           disabled={isBusy}
           onClick={onCreateSession}
         >
-          +
+          Create Session
         </button>
+        <button className="create-session-button" type="button" disabled={isBusy}
+          onClick={() => importInput.current?.click()}>Import</button>
+        <input ref={importInput} type="file" accept=".json,application/json" hidden
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) onImportSession(file)
+          }} />
+        <button className="create-session-button" type="button" disabled={isBusy || !activeSessionId}
+          onClick={onExportSession}>Export</button>
         <span className="session-save-status" role="status">{saveStatus}</span>
       </div>
     </header>
@@ -1934,8 +1949,13 @@ function EditorApp() {
       saveTimer.current = null
     }
     setSaveStatus('Saving…')
-    await enqueueSave(currentSession)
-    if (activeSessionRef.current?.id === currentSession.id) setSaveStatus('Saved')
+    try {
+      await enqueueSave(currentSession)
+      if (activeSessionRef.current?.id === currentSession.id) setSaveStatus('Saved')
+    } catch (error) {
+      setSaveStatus('Save failed')
+      throw error
+    }
   }
 
   const switchSession = async (sessionId: string) => {
@@ -1982,6 +2002,61 @@ function EditorApp() {
     } catch (error) {
       setSaveStatus('Save failed')
       setErrorMessage(`Unable to create session: ${getErrorMessage(error)}`)
+    } finally {
+      setIsSwitching(false)
+    }
+  }
+
+  const importSession = async (file: File) => {
+    if (isLoading || isSwitching) return
+    setIsSwitching(true)
+    setErrorMessage(null)
+    try {
+      const contents: unknown = JSON.parse(await file.text())
+      await flushActiveSession()
+      const session = await apiRequest<EditorSession>('/api/sessions/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(contents),
+      })
+      setEditorPath(null, true)
+      setSessions((currentSessions) => [...currentSessions, {
+        id: session.id, name: session.name, updatedAt: session.updatedAt,
+      }])
+      activeSessionRef.current = session
+      setActiveSession(session)
+      revisionRef.current = 0
+      setRevision(0)
+      setSaveStatus('Saved')
+      try {
+        localStorage.setItem(ACTIVE_SESSION_KEY, session.id)
+      } catch (error) {
+        setErrorMessage(`Session imported, but the selected session could not be remembered: ${getErrorMessage(error)}`)
+      }
+    } catch (error) {
+      setErrorMessage(`Unable to import session: ${getErrorMessage(error)}`)
+    } finally {
+      setIsSwitching(false)
+    }
+  }
+
+  const exportSession = async () => {
+    if (isLoading || isSwitching || !activeSessionRef.current) return
+    setIsSwitching(true)
+    setErrorMessage(null)
+    try {
+      await flushActiveSession()
+      const current = activeSessionRef.current
+      if (!current) throw new Error('No session is available')
+      const session = await apiRequest<EditorSession>(`/api/sessions/${encodeURIComponent(current.id)}`)
+      const url = URL.createObjectURL(new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${session.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/g, '') || 'session'}.json`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setErrorMessage(`Unable to export session: ${getErrorMessage(error)}`)
     } finally {
       setIsSwitching(false)
     }
@@ -2051,15 +2126,23 @@ function EditorApp() {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
     if (isLoading || isSwitching || !activeSessionRef.current) return
+    const displayWindow = window.open('about:blank', '_blank')
+    if (!displayWindow) {
+      setErrorMessage('Unable to open display: allow pop-ups for this site.')
+      return
+    }
+    displayWindow.opener = null
     setIsSwitching(true)
     setErrorMessage(null)
     try {
       await flushActiveSession()
       localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionRef.current.id)
-      window.location.assign('/display')
+      if (displayWindow.closed) throw new Error('The display tab was closed')
+      displayWindow.location.replace('/display')
     } catch (error) {
-      setSaveStatus('Save failed')
+      displayWindow.close()
       setErrorMessage(`Unable to open display: ${getErrorMessage(error)}`)
+    } finally {
       setIsSwitching(false)
     }
   }
@@ -2100,6 +2183,8 @@ function EditorApp() {
         saveStatus={saveStatus}
         onSessionChange={switchSession}
         onCreateSession={createSession}
+        onImportSession={importSession}
+        onExportSession={exportSession}
         onDisplay={openDisplay}
       />
       {errorMessage && (
