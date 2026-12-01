@@ -250,6 +250,7 @@ function GridCanvas({
   areaOpacity = 0,
   cellEdges = {},
   burstMarkers = {},
+  notVisibleCells = [],
   onCellClick,
   placementSize = 1,
   selectedPosition,
@@ -267,6 +268,7 @@ function GridCanvas({
   areaOpacity?: number
   cellEdges?: Record<string, CellEdges>
   burstMarkers?: Record<string, BurstMarker[]>
+  notVisibleCells?: string[]
   onCellClick?: (column: number, row: number) => void
   placementSize?: number
   selectedPosition?: GridPosition | null
@@ -280,12 +282,14 @@ function GridCanvas({
       gridLineWidth={fixed ? gridLineWidth : 1} outlineLineWidth={fixed ? outlineLineWidth : 3}
       showLabels={showLabels} cellColors={cellColors} objectOpacity={objectOpacity}
       areaColors={areaColors} areaOpacity={areaOpacity} cellEdges={cellEdges}
-      burstMarkers={burstMarkers} onCellClick={onCellClick} placementSize={placementSize} selectedPosition={selectedPosition} />
+      burstMarkers={burstMarkers} notVisibleCells={notVisibleCells}
+      onCellClick={onCellClick} placementSize={placementSize} selectedPosition={selectedPosition} />
   }
 
   const labelContext = showLabels ? document.createElement('canvas').getContext('2d') : null
   if (showLabels && !labelContext) throw new Error('Unable to render grid labels')
   const labels = labelContext ? gridCoordinateLabels(grid, labelContext) : []
+  const notVisibleCellSet = new Set(notVisibleCells)
 
   return (
     <table
@@ -319,6 +323,7 @@ function GridCanvas({
               const areaFill = areaColors[cellPosition]
               const edges = cellEdges[cellPosition]
               const markers = burstMarkers[cellPosition]
+              const isNotVisible = notVisibleCellSet.has(cellPosition)
               const canPlace = (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
               return (
                 <td
@@ -326,6 +331,7 @@ function GridCanvas({
                   className={[
                     onCellClick ? (canPlace ? 'interactive-cell' : 'unavailable-cell') : '',
                     edges || markers ? 'area-edge-cell' : '',
+                    isNotVisible ? 'not-visible-cell' : '',
                   ].filter(Boolean).join(' ') || undefined}
                   role={onCellClick ? 'button' : undefined}
                   tabIndex={onCellClick ? (canPlace ? 0 : -1) : undefined}
@@ -350,6 +356,12 @@ function GridCanvas({
                     }
                   } : undefined}
                 >
+                  {isNotVisible && (
+                    <svg className="not-visible-marker" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                      <path d="m3 3 18 18" />
+                    </svg>
+                  )}
                   {edges && <AreaEdges edges={edges} lineWidth={fixed ? outlineLineWidth : 3} />}
                   {markers?.map((marker) => (
                     <span
@@ -376,7 +388,7 @@ function GridCanvas({
 }
 
 function DenseGridCanvas({
-  grid, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, onCellClick, placementSize, selectedPosition,
+  grid, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, notVisibleCells, onCellClick, placementSize, selectedPosition,
 }: {
   grid: GridDimensions
   fixed: boolean
@@ -391,6 +403,7 @@ function DenseGridCanvas({
   areaOpacity: number
   cellEdges: Record<string, CellEdges>
   burstMarkers: Record<string, BurstMarker[]>
+  notVisibleCells: string[]
   onCellClick?: (column: number, row: number) => void
   placementSize: number
   selectedPosition?: GridPosition | null
@@ -507,6 +520,23 @@ function DenseGridCanvas({
           context.restore()
         }
       }
+      context.strokeStyle = '#000000'
+      context.lineWidth = 2 * scale
+      context.lineCap = 'round'
+      context.lineJoin = 'round'
+      for (const key of notVisibleCells) {
+        const [row, column] = key.split('-').map(Number)
+        const centerX = (column + 0.5) * cellSize
+        const centerY = (row + 0.5) * cellSize
+        const halfSize = cellSize * 0.3
+        context.beginPath()
+        context.moveTo(centerX - halfSize, centerY)
+        context.quadraticCurveTo(centerX, centerY - halfSize, centerX + halfSize, centerY)
+        context.quadraticCurveTo(centerX, centerY + halfSize, centerX - halfSize, centerY)
+        context.moveTo(centerX - halfSize, centerY - halfSize)
+        context.lineTo(centerX + halfSize, centerY + halfSize)
+        context.stroke()
+      }
       if (showLabels) {
         const labels = gridCoordinateLabels(grid, context)
         context.lineWidth = 1.5
@@ -533,7 +563,7 @@ function DenseGridCanvas({
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, cursor, focused, onCellClick, placementSize])
+  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, notVisibleCells, cursor, focused, onCellClick, placementSize])
 
   return (
     <canvas
@@ -772,6 +802,17 @@ function getCellColors(items: EditorItem[], grid: GridDimensions, displayOnly = 
     }
     return colors
   }, {})
+}
+
+function getNotVisibleCells(items: EditorItem[], grid: GridDimensions) {
+  const { columns, rows } = gridCounts(grid)
+  return items.flatMap((item) => (
+    item.type === 'object' && item.visible === false && item.position
+      && item.position.column >= 0 && item.position.column < columns
+      && item.position.row >= 0 && item.position.row < rows
+      ? [`${item.position.row}-${item.position.column}`]
+      : []
+  ))
 }
 
 function getBurstMarkers(items: EditorItem[], grid: GridDimensions, displayOnly = false) {
@@ -1728,6 +1769,7 @@ function EditorPage({
                 cellColors={cellColors}
                 cellEdges={getAreaGeometry(items, grid).edges}
                 burstMarkers={getBurstMarkers(items, grid)}
+                notVisibleCells={getNotVisibleCells(items, grid)}
                 onCellClick={onCellClick}
                 placementSize={selectedItem.type === 'object' ? OBJECT_SIZE_CELLS[selectedItem.size ?? 'S/M'] : undefined}
                 selectedPosition={selectedItem.type === 'object' ? selectedItem.position : undefined}
