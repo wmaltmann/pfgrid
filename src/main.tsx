@@ -135,7 +135,7 @@ function setEditorPath(objectId: string | null, replace = false) {
   window.history[replace ? 'replaceState' : 'pushState'](null, '', path)
 }
 
-function AreaEdges({ edges }: { edges: CellEdges }) {
+function AreaEdges({ edges, lineWidth }: { edges: CellEdges, lineWidth: number }) {
   return (
     <svg className="area-edges" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       {EDGE_DIRECTIONS.flatMap(([side]) => (edges[side] ?? []).map((color, index, colors) => {
@@ -151,7 +151,7 @@ function AreaEdges({ edges }: { edges: CellEdges }) {
             x2={horizontal ? end : edge}
             y2={horizontal ? edge : end}
             stroke={color}
-            strokeWidth="3"
+            strokeWidth={lineWidth}
             vectorEffect="non-scaling-stroke"
           />
         )
@@ -163,6 +163,7 @@ function AreaEdges({ edges }: { edges: CellEdges }) {
 function Navigation({
   sessions,
   activeSessionId,
+  displaySessionId,
   isBusy,
   saveStatus,
   onSessionChange,
@@ -171,6 +172,7 @@ function Navigation({
 }: {
   sessions: SessionSummary[]
   activeSessionId: string
+  displaySessionId: string | null
   isBusy: boolean
   saveStatus: string
   onSessionChange: (sessionId: string) => void
@@ -196,7 +198,12 @@ function Navigation({
           onChange={(event) => onSessionChange(event.target.value)}
         >
           {sessions.length === 0 && <option value="">Loading sessions…</option>}
-          {sessions.map((session) => <option key={session.id} value={session.id}>{session.name}</option>)}
+          {sessions.map((session) => (
+            <option key={session.id} value={session.id}
+              aria-label={session.id === displaySessionId ? `${session.name} (active display session)` : session.name}>
+              {session.id === displaySessionId ? '🟣 ' : ''}{session.name}
+            </option>
+          ))}
         </select>
         <button
           className="create-session-button"
@@ -220,6 +227,7 @@ function GridCanvas({
   gridStyle = 'full',
   gridColor = '#ffffff',
   gridLineWidth = 1,
+  outlineLineWidth = 3,
   showLabels = false,
   cellColors = {},
   objectOpacity = 1,
@@ -236,6 +244,7 @@ function GridCanvas({
   gridStyle?: DisplayGridStyle
   gridColor?: string
   gridLineWidth?: number
+  outlineLineWidth?: number
   showLabels?: boolean
   cellColors?: Record<string, string[]>
   objectOpacity?: number
@@ -253,7 +262,8 @@ function GridCanvas({
   if (columns === 0 || rows === 0) return null
   if (columns * rows > DENSE_GRID_CELLS) {
     return <DenseGridCanvas grid={grid} fixed={fixed} gridStyle={appearance} gridColor={fixed ? gridColor : '#ffffff'}
-      gridLineWidth={fixed ? gridLineWidth : 1} showLabels={showLabels} cellColors={cellColors} objectOpacity={objectOpacity}
+      gridLineWidth={fixed ? gridLineWidth : 1} outlineLineWidth={fixed ? outlineLineWidth : 3}
+      showLabels={showLabels} cellColors={cellColors} objectOpacity={objectOpacity}
       areaColors={areaColors} areaOpacity={areaOpacity} cellEdges={cellEdges}
       burstMarkers={burstMarkers} onCellClick={onCellClick} placementSize={placementSize} selectedPosition={selectedPosition} />
   }
@@ -325,7 +335,7 @@ function GridCanvas({
                     }
                   } : undefined}
                 >
-                  {edges && <AreaEdges edges={edges} />}
+                  {edges && <AreaEdges edges={edges} lineWidth={fixed ? outlineLineWidth : 3} />}
                   {markers?.map((marker) => (
                     <span
                       key={`${marker.x}-${marker.y}`}
@@ -351,13 +361,14 @@ function GridCanvas({
 }
 
 function DenseGridCanvas({
-  grid, fixed, gridStyle, gridColor, gridLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, onCellClick, placementSize, selectedPosition,
+  grid, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, onCellClick, placementSize, selectedPosition,
 }: {
   grid: GridDimensions
   fixed: boolean
   gridStyle: DisplayGridStyle
   gridColor: string
   gridLineWidth: number
+  outlineLineWidth: number
   showLabels: boolean
   cellColors: Record<string, string[]>
   objectOpacity: number
@@ -441,7 +452,7 @@ function DenseGridCanvas({
       if (gridStyle === 'full' || gridStyle === 'outline') {
         context.strokeRect(lineWidth / 2, lineWidth / 2, Math.max(0, width - lineWidth), Math.max(0, height - lineWidth))
       }
-      context.lineWidth = 3 * scale
+      context.lineWidth = fixed ? outlineLineWidth : 3 * scale
       for (const [key, edges] of Object.entries(cellEdges)) {
         const [row, column] = key.split('-').map(Number)
         const x = column * cellSize
@@ -507,7 +518,7 @@ function DenseGridCanvas({
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, cursor, focused, onCellClick, placementSize])
+  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, cursor, focused, onCellClick, placementSize])
 
   return (
     <canvas
@@ -675,6 +686,7 @@ type EditorSession = SessionSummary & {
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
+  displayOutlineLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
 }
@@ -690,6 +702,7 @@ type SessionChanges = {
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
+  displayOutlineLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
 }
@@ -1060,8 +1073,8 @@ function GridProperties({
         <NumericGridControl id="grid-height" label="Maximum height" value={maximumGrid.height}
           validate={(value) => validateGrid({ ...maximumGrid, height: value })} onChange={(value) => onUpdate({ gridHeight: value })} />
         <NumericGridControl id="cell-size" label="Cell size" value={grid.cellSize}
-          validate={(value) => Number.isInteger(value) && value >= 10 && value <= 60
-            ? validateGrid({ ...maximumGrid, cellSize: value }) : 'Enter a whole number from 10 to 60.'}
+          validate={(value) => Number.isInteger(value) && value >= 10 && value <= 70
+            ? validateGrid({ ...maximumGrid, cellSize: value }) : 'Enter a whole number from 10 to 70.'}
           onChange={(value) => onUpdate({ cellSize: value })} />
         <p className="panel-description">{columns} columns × {rows} rows · {grid.width} × {grid.height} px
           {(columns === 0 || rows === 0) && ' · No complete cells fit in the maximum dimensions.'}</p>
@@ -1100,6 +1113,9 @@ function GridProperties({
             <option value="outline">Outline</option>
           </select>
         </div>
+        <NumericGridControl id="display-outline-line-width" label="Outline line width" value={session.displayOutlineLineWidth ?? 3}
+          validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
+          onChange={(value) => onUpdate({ displayOutlineLineWidth: value })} />
         <div className="object-property-control">
           <label htmlFor="display-grid-style">Grid display</label>
           <select id="display-grid-style" value={session.displayGridStyle ?? 'full'} onChange={(event) => {
@@ -1119,7 +1135,7 @@ function GridProperties({
             value={session.displayGridColor ?? '#ffffff'} onChange={(event) => onUpdate({ displayGridColor: event.currentTarget.value })} />
         </div>
         <NumericGridControl id="display-grid-line-width" label="Grid line width" value={session.displayGridLineWidth ?? 1}
-          validate={(value) => Number.isInteger(value) && value >= 1 && value <= 100 ? null : 'Enter a whole number from 1 to 100.'}
+          validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
           onChange={(value) => onUpdate({ displayGridLineWidth: value })} />
         <label className="display-label-toggle">
           <input type="checkbox" checked={session.displayGridLabels ?? false}
@@ -1808,6 +1824,7 @@ function EditorApp() {
           gridWidth: session.gridWidth, gridHeight: session.gridHeight,
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
+          displayOutlineLineWidth: session.displayOutlineLineWidth,
           displayGridLabels: session.displayGridLabels,
           displaySelectedObject: session.displaySelectedObject,
         }),
@@ -2078,6 +2095,7 @@ function EditorApp() {
       <Navigation
         sessions={sessions}
         activeSessionId={activeSession?.id || ''}
+        displaySessionId={displaySessionId}
         isBusy={isBusy}
         saveStatus={saveStatus}
         onSessionChange={switchSession}
@@ -2130,14 +2148,16 @@ function DisplayApp() {
         typeof loaded !== 'object' || loaded === null
         || !('id' in loaded) || typeof loaded.id !== 'string'
         || !('cellSize' in loaded) || typeof loaded.cellSize !== 'number' || !Number.isInteger(loaded.cellSize)
-        || ((loaded.cellSize < 10 || loaded.cellSize > 60) && loaded.cellSize !== 8 && loaded.cellSize !== 80)
+        || ((loaded.cellSize < 10 || loaded.cellSize > 70) && loaded.cellSize !== 8 && loaded.cellSize !== 80)
         || !('items' in loaded) || !Array.isArray(loaded.items)
         || ('displayObjectStyle' in loaded && !DISPLAY_OBJECT_STYLES.some((style) => style === loaded.displayObjectStyle))
         || ('displayAreaStyle' in loaded && !DISPLAY_AREA_STYLES.some((style) => style === loaded.displayAreaStyle))
         || ('displayGridStyle' in loaded && !DISPLAY_GRID_STYLES.some((style) => style === loaded.displayGridStyle))
         || ('displayGridColor' in loaded && (typeof loaded.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(loaded.displayGridColor)))
         || ('displayGridLineWidth' in loaded && (typeof loaded.displayGridLineWidth !== 'number'
-          || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 100))
+          || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 10))
+        || ('displayOutlineLineWidth' in loaded && (typeof loaded.displayOutlineLineWidth !== 'number'
+          || !Number.isInteger(loaded.displayOutlineLineWidth) || loaded.displayOutlineLineWidth <= 0 || loaded.displayOutlineLineWidth > 10))
         || ('displayGridLabels' in loaded && typeof loaded.displayGridLabels !== 'boolean')
         || ('displaySelectedObject' in loaded && typeof loaded.displaySelectedObject !== 'boolean')
         || ('selectedObjectId' in loaded && loaded.selectedObjectId !== null && typeof loaded.selectedObjectId !== 'string')
@@ -2183,6 +2203,7 @@ function DisplayApp() {
               gridStyle={session.displayGridStyle}
               gridColor={session.displayGridColor}
               gridLineWidth={session.displayGridLineWidth}
+              outlineLineWidth={session.displayOutlineLineWidth}
               showLabels={session.displayGridLabels}
               cellColors={getCellColors(session.items, grid, true, session.displayObjectStyle)}
               objectOpacity={objectOpacity}

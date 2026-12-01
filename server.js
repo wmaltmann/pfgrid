@@ -155,6 +155,14 @@ if (sessions.length === 0) {
   await persistSessions(sessions, displaySessionId)
 }
 
+if (sessions.some((session) => Number.isInteger(session.displayGridLineWidth) && session.displayGridLineWidth > 10 && session.displayGridLineWidth <= 100)) {
+  sessions = sessions.map((session) => Number.isInteger(session.displayGridLineWidth) && session.displayGridLineWidth > 10 && session.displayGridLineWidth <= 100
+    ? { ...session, displayGridLineWidth: 10 }
+    : session)
+  await persistSessions(sessions, displaySessionId)
+  console.log('Reduced existing display grid line widths above 10px to 10px.')
+}
+
 async function readJsonBody(request) {
   const chunks = []
   let totalBytes = 0
@@ -211,7 +219,7 @@ function isValidSessionState(value, previous) {
     || (value.gridWidth !== undefined && (!Number.isInteger(value.gridWidth) || value.gridWidth < 1 || value.gridWidth > 8192))
     || (value.gridHeight !== undefined && (!Number.isInteger(value.gridHeight) || value.gridHeight < 1 || value.gridHeight > 8192))
     || !Number.isInteger(value.cellSize)
-    || ((value.cellSize < 10 || value.cellSize > 60)
+    || ((value.cellSize < 10 || value.cellSize > 70)
       && !(value.cellSize === previous?.cellSize && (value.cellSize === 8 || value.cellSize === 80)))
     || !Number.isSafeInteger(columns) || !Number.isSafeInteger(rows)
     || (value.displayObjectStyle !== undefined && !displayFillStyles.has(value.displayObjectStyle))
@@ -222,7 +230,11 @@ function isValidSessionState(value, previous) {
     || (value.displayGridColor !== undefined && (typeof value.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.displayGridColor)))
     || (value.displayGridLineWidth !== undefined && (
       !Number.isInteger(value.displayGridLineWidth)
-      || value.displayGridLineWidth <= 0 || value.displayGridLineWidth > 100
+      || value.displayGridLineWidth <= 0 || value.displayGridLineWidth > 10
+    ))
+    || (value.displayOutlineLineWidth !== undefined && (
+      !Number.isInteger(value.displayOutlineLineWidth)
+      || value.displayOutlineLineWidth <= 0 || value.displayOutlineLineWidth > 10
     ))
     || !Array.isArray(value.items)
   ) return false
@@ -421,6 +433,7 @@ async function handleApiRequest(request, response, url) {
         displaySelectedObject: merged.displaySelectedObject,
         displayGridColor: merged.displayGridColor,
         displayGridLineWidth: merged.displayGridLineWidth,
+        displayOutlineLineWidth: merged.displayOutlineLineWidth,
         items: merged.items,
         updatedAt: new Date().toISOString(),
       }

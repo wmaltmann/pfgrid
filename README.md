@@ -20,7 +20,7 @@ with a `Grid` item; select it to view grid settings. Use `+` to add `object`
 items, which receive a random color and show editable name and color properties
 when selected. Click the name to edit it, then press Enter or click away to save;
 use the 37-color hexagonal palette to change its color. Grid properties allow
-whole-pixel cell sizes from 10 to 60 and maximum width and height from 1
+whole-pixel cell sizes from 10 to 70 and maximum width and height from 1
 to 8192 whole pixels. Each dimension is rounded down to a whole number of cells:
 for example, a 103 × 81 maximum with 20px cells produces a 100 × 80 grid.
 If either maximum is smaller than one cell, no grid is shown until it is adjusted.
@@ -32,7 +32,7 @@ the grid shrinks, and can be moved back or restored by enlarging it. In the
 editor, the preview scales and its grid lines remain white and 1px wide.
 
 The **Display only** section of Grid properties controls the display grid's
-color, line width (1 to 100 whole pixels), and appearance:
+color, line width (1 to 10 whole pixels), and appearance:
 Full grid, outside Outline, Corners (the outside edges of the four corner
 cells), or Off. It also
 offers **Show grid coordinates**, which places column numbers in the first
@@ -43,14 +43,15 @@ The section also
 controls **Objects on display**: Fill (the default), 75%, 50%, 25%, or Outline.
 Percentages control footprint fill opacity while object outlines remain solid.
 Burst objects remain corner markers in every mode. **Area effects on display** offers Fill, 75%, 50%, 25%, and
-Outline (the default). Percentages control area fill opacity; area outlines
+Outline (the default). Outline line width controls object and area outlines
+on the display, from 1 to 10 whole pixels (3px by default). Percentages control area fill opacity; area outlines
 remain fully opaque regardless of the setting or grid appearance. Area fills
 are beneath objects and grid lines and show through translucent objects. Overlapping areas share cells in equal
 vertical color bands. An emanation does not fill its own object's footprint;
 other overlapping effects can still cover it.
 These settings do not affect the editor and are saved with the session. Older
 sessions default to a full white grid with 1px lines, filled objects, and
-outline-only areas.
+outline-only areas. Existing grid line widths above 10px are reduced to 10px.
 **Show red X on selected object** adds a red X over the selected visible, placed
 object on the display. It is off by default and covers the object's footprint,
 including Burst objects; selecting Grid, hiding the object, or removing its
@@ -63,7 +64,8 @@ selector in the editor navigation to switch sessions, or press `+` to create a
 new one. In Grid properties, click the session name to edit it. Changes save
 automatically. Use the monitor icon in Grid properties to make that session
 active on all displays; selecting a session for editing alone does not change
-the display. Hold the trash icon in Grid properties for 3 seconds to delete
+the display. A purple dot in the session selector marks the active display session.
+Hold the trash icon in Grid properties for 3 seconds to delete
 the current session and all its items. The editor switches to another session;
 deleting the active display session selects another for display, and deleting
 the last session creates a fresh default session.
