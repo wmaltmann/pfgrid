@@ -21,6 +21,7 @@ const kioskSocketPath = process.env.PFGRID_KIOSK_SOCKET
 const displayFillStyles = new Set(['fill', '75', '50', '25', 'outline'])
 const displayGridStyles = new Set(['full', 'outline', 'corners', 'off'])
 const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Cone', 'Line'])
+const objectTypes = new Set(['item', 'player', 'npc'])
 const objectSizes = new Set(['S/M', 'L', 'XL', 'XXL'])
 const burstCorners = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
 const directions = new Set(['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'])
@@ -65,9 +66,20 @@ function createSession(name) {
 }
 
 function normalizeItems(items) {
-  const normalized = items.map((item) => item && item.type === 'object' && item.areaEffect === 'Code'
-    ? { ...item, areaEffect: 'Cone' }
-    : item)
+  const normalized = items.map((item) => {
+    if (!item || item.type !== 'object') return item
+    const next = { ...item }
+    if (item.areaEffect === 'Code') next.areaEffect = 'Cone'
+    if (typeof item.player === 'boolean') {
+      if (next.objectType === undefined) next.objectType = item.player ? 'player' : 'item'
+      delete next.player
+    }
+    if (next.objectType !== 'player' && next.objectType !== 'npc') {
+      delete next.reach
+      delete next.reachDistance
+    }
+    return next
+  })
   const gridIndex = normalized.findIndex((item) => item && item.type === 'grid' && item.id === 'grid')
   if (gridIndex > 0) normalized.unshift(...normalized.splice(gridIndex, 1))
   return normalized
@@ -147,7 +159,11 @@ if (sessions.length === 0) {
   displaySessionId = sessions[0].id
   await persistSessions(sessions, displaySessionId)
 } else if (sessions.some((session) => Array.isArray(session.items)
-  && (session.items.some((item) => item && item.type === 'object' && item.areaEffect === 'Code')
+  && (session.items.some((item) => item && item.type === 'object'
+    && (item.areaEffect === 'Code'
+      || item.player !== undefined
+      || ((item.objectType !== 'player' && item.objectType !== 'npc')
+        && (item.reach !== undefined || item.reachDistance !== undefined))))
     || session.items.findIndex((item) => item && item.type === 'grid' && item.id === 'grid') > 0))) {
   sessions = sessions.map((session) => Array.isArray(session.items)
     ? { ...session, items: normalizeItems(session.items) }
@@ -227,6 +243,7 @@ function isValidSessionState(value, previous) {
     || (value.displayGridStyle !== undefined && !displayGridStyles.has(value.displayGridStyle))
     || (value.displayGridLabels !== undefined && typeof value.displayGridLabels !== 'boolean')
     || (value.displaySelectedObject !== undefined && typeof value.displaySelectedObject !== 'boolean')
+    || (value.displayReach !== undefined && typeof value.displayReach !== 'boolean')
     || (value.displayGridColor !== undefined && (typeof value.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.displayGridColor)))
     || (value.displayGridLineWidth !== undefined && (
       !Number.isInteger(value.displayGridLineWidth)
@@ -235,6 +252,10 @@ function isValidSessionState(value, previous) {
     || (value.displayOutlineLineWidth !== undefined && (
       !Number.isInteger(value.displayOutlineLineWidth)
       || value.displayOutlineLineWidth <= 0 || value.displayOutlineLineWidth > 10
+    ))
+    || (value.displayReachLineWidth !== undefined && (
+      !Number.isInteger(value.displayReachLineWidth)
+      || value.displayReachLineWidth <= 0 || value.displayReachLineWidth > 10
     ))
     || !Array.isArray(value.items)
   ) return false
@@ -255,12 +276,23 @@ function isValidSessionState(value, previous) {
     if (
       item.type !== 'object'
       || !/^#[0-9a-f]{6}$/i.test(item.color)
+      || (item.player !== undefined && typeof item.player !== 'boolean')
+      || (item.objectType !== undefined && !objectTypes.has(item.objectType))
+      || ((item.reach !== undefined || item.reachDistance !== undefined)
+        && item.objectType !== 'player' && item.objectType !== 'npc')
       || (item.visible !== undefined && typeof item.visible !== 'boolean')
       || (item.distance !== undefined && (
         typeof item.distance !== 'number'
         || !Number.isFinite(item.distance)
         || item.distance < 5
         || item.distance % 5 !== 0
+      ))
+      || (item.reach !== undefined && typeof item.reach !== 'boolean')
+      || (item.reachDistance !== undefined && (
+        typeof item.reachDistance !== 'number'
+        || !Number.isFinite(item.reachDistance)
+        || item.reachDistance < 5
+        || item.reachDistance % 5 !== 0
       ))
       || (item.areaEffect !== undefined && !areaEffects.has(item.areaEffect))
       || (item.size !== undefined && !objectSizes.has(item.size))
@@ -307,6 +339,8 @@ function sessionFields(state) {
     displayGridColor: state.displayGridColor,
     displayGridLineWidth: state.displayGridLineWidth,
     displayOutlineLineWidth: state.displayOutlineLineWidth,
+    displayReach: state.displayReach,
+    displayReachLineWidth: state.displayReachLineWidth,
     items: state.items,
   }
 }

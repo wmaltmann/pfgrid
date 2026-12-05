@@ -12,7 +12,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 test('import creates independent validated sessions without changing the display', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'pfgrid-import-'))
   let server
+  let reader
   t.after(async () => {
+    if (reader) await reader.cancel()
     if (server && server.exitCode === null && server.signalCode === null) {
       server.kill()
       await new Promise((resolveExit) => server.once('exit', resolveExit))
@@ -61,9 +63,22 @@ test('import creates independent validated sessions without changing the display
     gridWidth: 80,
     gridHeight: 80,
     displayOutlineLineWidth: 7,
+    displayReach: false,
+    displayReachLineWidth: 4,
     items: [
       { id: 'grid', type: 'grid', name: 'Grid' },
-      { id: 'object', type: 'object', name: 'Object', color: '#ff0000', position: { row: 3, column: 3 } },
+      {
+        id: 'object', type: 'object', name: 'Object', color: '#ff0000', player: true,
+        reach: true, reachDistance: 10, position: { row: 3, column: 3 },
+      },
+      {
+        id: 'npc', type: 'object', name: 'NPC', color: '#00ff00', objectType: 'npc',
+        visible: false, reach: true, reachDistance: 15, position: null,
+      },
+      {
+        id: 'item', type: 'object', name: 'Item', color: '#0000ff', objectType: 'item',
+        reach: true, reachDistance: 10, position: null,
+      },
     ],
     extra: 'not stored',
   }
@@ -76,7 +91,17 @@ test('import creates independent validated sessions without changing the display
   assert.notEqual(imported.id, exported.id)
   assert.equal(imported.cellSize, 80)
   assert.equal(imported.displayOutlineLineWidth, 7)
-  assert.deepEqual(imported.items, exported.items)
+  assert.equal(imported.displayReach, false)
+  assert.equal(imported.displayReachLineWidth, 4)
+  assert.deepEqual(imported.items, [
+    exported.items[0],
+    {
+      id: 'object', type: 'object', name: 'Object', color: '#ff0000', objectType: 'player',
+      reach: true, reachDistance: 10, position: { row: 3, column: 3 },
+    },
+    exported.items[2],
+    { id: 'item', type: 'object', name: 'Item', color: '#0000ff', objectType: 'item', position: null },
+  ])
   assert.equal(imported.extra, undefined)
   assert.deepEqual(await (await fetch(`${base}/api/sessions/${imported.id}`)).json(), imported)
   assert.equal((await (await fetch(`${base}/api/display-session`)).json()).id, displayBefore.id)
@@ -87,8 +112,49 @@ test('import creates independent validated sessions without changing the display
   const second = await send(exported)
   assert.equal(second.status, 201)
   assert.notEqual((await second.json()).id, imported.id)
-  for (const invalid of [null, {}, { ...exported, items: [] }, { ...exported, displayOutlineLineWidth: 11 }]) {
+  for (const invalid of [
+    null,
+    {},
+    { ...exported, items: [] },
+    { ...exported, displayOutlineLineWidth: 11 },
+    { ...exported, displayReach: 'yes' },
+    { ...exported, displayReachLineWidth: 11 },
+    { ...exported, items: exported.items.map((item) => item.type === 'object' ? { ...item, player: 'yes' } : item) },
+    { ...exported, items: exported.items.map((item) => item.id === 'npc' ? { ...item, objectType: 'monster' } : item) },
+    { ...exported, items: exported.items.map((item) => item.id === 'object' ? { ...item, reach: 'yes' } : item) },
+    { ...exported, items: exported.items.map((item) => item.id === 'object' ? { ...item, reachDistance: 7 } : item) },
+  ]) {
     assert.equal((await send(invalid)).status, 400)
   }
   assert.equal((await (await fetch(`${base}/api/sessions`)).json()).length, 3)
+
+  const events = await fetch(`${base}/api/display-events`, { signal: AbortSignal.timeout(5000) })
+  reader = events.body.getReader()
+  const decoder = new TextDecoder()
+  let eventBuffer = ''
+  const nextDisplaySession = async () => {
+    while (!eventBuffer.includes('\n\n')) {
+      const { value, done } = await reader.read()
+      assert.equal(done, false, 'Display event stream ended unexpectedly')
+      eventBuffer += decoder.decode(value, { stream: true })
+    }
+    const end = eventBuffer.indexOf('\n\n')
+    const event = eventBuffer.slice(0, end)
+    eventBuffer = eventBuffer.slice(end + 2)
+    return JSON.parse(event.slice('data: '.length))
+  }
+  assert.equal((await nextDisplaySession()).id, displayBefore.id)
+  for (const displayReach of [true, false]) {
+    const update = await fetch(`${base}/api/sessions/${displayBefore.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...displayBefore, displayReach }),
+    })
+    assert.equal(update.status, 200)
+    assert.equal((await update.json()).displayReach, displayReach)
+    assert.equal((await nextDisplaySession()).displayReach, displayReach)
+    assert.equal((await (await fetch(`${base}/api/display-session`)).json()).displayReach, displayReach)
+    const saved = JSON.parse(await readFile(join(directory, 'data', 'sessions.json'), 'utf8'))
+    assert.equal(saved.sessions.find((session) => session.id === displayBefore.id).displayReach, displayReach)
+  }
 })

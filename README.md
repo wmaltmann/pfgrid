@@ -1,6 +1,6 @@
 # pfGRID
 
-A React + TypeScript app powered by Vite with two pages:
+A React + TypeScript app powered by Vite with three pages:
 
 - `/display` displays the grid at its actual pixel dimensions (1280 × 720 by
   default). Smaller screens can scroll the grid without resizing it. The grid
@@ -8,14 +8,18 @@ A React + TypeScript app powered by Vite with two pages:
   displays the server's active display session and receives live updates as
   saved data or the active session changes. It reconnects automatically if the
   server connection is interrupted.
-- `/` is a responsive editor layout with an item list, a canvas preview, and
+- `/dm` is a responsive editor layout with an item list, a canvas preview, and
   properties. The preview fits the available space while preserving the grid's
   aspect ratio. Column numbers and row letters appear on this view only. Panels
   stack on smaller screens. Selecting an object adds its ID to the `objectId`
   query parameter; reopening that URL restores the selection in the currently
   selected session.
+- `/` is the Players page. Its list contains all visible objects, but only
+  Player objects can be selected. Its grid also shows visible Items and NPCs.
+  Objects can be edited here, but visibility and object types are controlled
+  only in the DM view.
 
-Cell height and width default to **40px** (32 columns × 18 rows). The editor starts
+Cell height and width default to **40px** (32 columns × 18 rows). The DM view starts
 with a `Grid` item; select it to view grid settings. Use `+` to add `object`
 items, which receive a random color and show editable name and color properties
 when selected. Click the name to edit it, then press Enter or click away to save;
@@ -49,9 +53,12 @@ remain fully opaque regardless of the setting or grid appearance. Area fills
 are beneath objects and grid lines and show through translucent objects. Overlapping areas share cells in equal
 vertical color bands. An emanation does not fill its own object's footprint;
 other overlapping effects can still cover it.
-These settings do not affect the editor and are saved with the session. Older
-sessions default to a full white grid with 1px lines, filled objects, and
-outline-only areas. Existing grid line widths above 10px are reduced to 10px.
+**Show reach on display** controls reach hatching on `/display`, independently
+of reach shown in the DM and Players previews. **Reach line width** sets its
+diagonal hatch width from 1 to 10 whole pixels (1px by default). These display
+settings are saved with the session. Older sessions default to a full white
+grid with 1px lines, filled objects, outline-only areas, and reach enabled on
+the display at 1px. Existing grid line widths above 10px are reduced to 10px.
 **Show red X on selected object** adds a red X over the selected visible, placed
 object on the display. It is off by default and covers the object's footprint,
 including Burst objects; selecting Grid, hiding the object, or removing its
@@ -78,10 +85,17 @@ The full-screen icon in Grid properties opens the active display session in
 Chromium kiosk mode on the hosting Raspberry Pi; it does not change which
 session is active. The editor remains open on the device used to click it.
 The Display navigation link opens the display in a new tab after saving.
-Object items store their name, color, optional grid position, distance, area of
-effect, and size. Distance defaults to 5 and accepts multiples of 5 starting
-at 5, with no upper limit. Area of effect defaults to Emanation and can be set
-to Off, Burst, Cone, or Line. Size defaults to S/M and can be set to L, XL, or XXL.
+Object properties are grouped into Object, Area of effect, and Reach sections.
+Object items store their name, color, optional grid position, area-of-effect
+distance and type: Item, Player, or NPC. The DM controls visibility for
+all types; hidden objects do not appear on the Players page or display. Only
+visible Player objects appear on the Players page. Area-of-effect distance
+defaults to 5 and accepts multiples of 5 starting at 5, with no upper limit.
+Reach is available only for Player and NPC types and defaults off with a
+distance of 5; both distance controls accept multiples of 5. Enabled reach is
+shown as a diagonally hatched emanation around the object's footprint. Area of effect
+defaults to Off and can be set to Emanation, Burst, Cone, or Line. Size defaults
+to S/M and can be set to L, XL, or XXL.
 Older objects without these properties show the same defaults; the former Code
 area-of-effect value is treated as Cone.
 With an object selected, click a cell to set its position (for example, `1A`).
@@ -101,8 +115,9 @@ Cells that would place any part of the object outside the grid cannot be selecte
 Existing placements remain clipped if a later size or grid change extends them
 beyond the grid. Where filled objects overlap, each cell shows their colors in equal
 vertical bands. Use the eye icon in its properties to show
-or hide it on the display grid; it remains visible in the editor. Existing and
-new objects are shown by default. Emanation, Burst, Cone, and Line draw their outer edges in
+or hide it on the display grid; it remains visible in the editor. Existing
+objects are shown by default; new objects are hidden until enabled in the DM
+view. Emanation, Burst, Cone, and Line draw their outer edges in
 the object's color on both grids. Emanation is measured from the object's full
 footprint; Burst originates at the selected corner of that footprint (top left
 by default). Cone starts at a corner of the footprint. Its direction buttons
@@ -182,7 +197,7 @@ mode on the Pi, use Alt+F4.
 
 The service listens on HTTPS port 443 on all interfaces; port 80 is no longer
 used. Run `hostname -I` on the Pi to find its IPv4 address, then open
-`https://PI_IP/display` for the display or `https://PI_IP/` for the editor from
+`https://PI_IP/display` for the display or `https://PI_IP/dm` for the DM view from
 a device on the same network. Port 443 must be available and allowed through any
 firewall. Run the update script to update an existing service.
 

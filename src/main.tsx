@@ -2,7 +2,8 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, type CSS
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 
-const isEditor = window.location.pathname === '/'
+const isDisplay = window.location.pathname === '/display'
+const isDm = window.location.pathname === '/dm'
 const CANVAS_WIDTH = 1280
 const CANVAS_HEIGHT = 720
 const ACTIVE_SESSION_KEY = 'pfgrid.activeSessionId'
@@ -12,6 +13,7 @@ const DISPLAY_OBJECT_STYLES = DISPLAY_AREA_STYLES
 const DISPLAY_GRID_STYLES = ['full', 'outline', 'corners', 'off'] as const
 const MAX_GRID_DIMENSION = 8192
 const DENSE_GRID_CELLS = 50_000
+const OBJECT_TYPES = ['item', 'player', 'npc'] as const
 const OBJECT_SIZES = ['S/M', 'L', 'XL', 'XXL'] as const
 const OBJECT_SIZE_CELLS: Record<typeof OBJECT_SIZES[number], number> = { 'S/M': 1, L: 2, XL: 3, XXL: 4 }
 const BURST_CORNERS = [
@@ -50,6 +52,16 @@ const EDGE_DIRECTIONS = [
   ['bottom', 1, 0],
   ['left', 0, -1],
 ] as const
+const REACH_HATCH_LINES = Array.from({ length: 4 }, (_, index) => {
+  const diagonal = (index + 1) * 40
+  return [
+    Math.max(0, diagonal - 100),
+    Math.min(diagonal, 100),
+    Math.min(diagonal, 100),
+    Math.max(0, diagonal - 100),
+  ] as const
+})
+const REACH_HATCH_PATH = REACH_HATCH_LINES.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join('')
 const COLOR_PALETTE = [
   ['#8b5cf6', '#a855f7', '#d946ef', '#ec4899'],
   ['#6366f1', '#a78bfa', '#e879f9', '#f472b6', '#fb7185'],
@@ -127,7 +139,6 @@ function objectIdFromLocation() {
 
 function setEditorPath(objectId: string | null, replace = false) {
   const url = new URL(window.location.href)
-  url.pathname = '/'
   if (objectId) url.searchParams.set('objectId', objectId)
   else url.searchParams.delete('objectId')
   const path = `${url.pathname}${url.search}${url.hash}`
@@ -161,6 +172,7 @@ function AreaEdges({ edges, lineWidth }: { edges: CellEdges, lineWidth: number }
 }
 
 function Navigation({
+  isPlayersView,
   sessions,
   activeSessionId,
   displaySessionId,
@@ -170,8 +182,10 @@ function Navigation({
   onCreateSession,
   onImportSession,
   onExportSession,
+  onViewNavigate,
   onDisplay,
 }: {
+  isPlayersView: boolean
   sessions: SessionSummary[]
   activeSessionId: string
   displaySessionId: string | null
@@ -181,17 +195,19 @@ function Navigation({
   onCreateSession: () => void
   onImportSession: (file: File) => void
   onExportSession: () => void
+  onViewNavigate: (event: MouseEvent<HTMLAnchorElement>) => void
   onDisplay: (event: MouseEvent<HTMLAnchorElement>) => void
 }) {
   const importInput = useRef<HTMLInputElement>(null)
   return (
     <header className="app-header">
-      <a className="brand" href="/" aria-label="pfGRID home">
+      <a className="brand" href="/" aria-label="pfGRID home" onClick={onViewNavigate}>
         <span>pf<span className="brand-light">GRID</span></span>
       </a>
       <nav aria-label="Main navigation">
-        <a href="/display" target="_blank" rel="noopener noreferrer" aria-current={!isEditor ? 'page' : undefined} onClick={onDisplay}>Display</a>
-        <a href="/" aria-current={isEditor ? 'page' : undefined}>Editor</a>
+        <a href="/display" target="_blank" rel="noopener noreferrer" aria-current={isDisplay ? 'page' : undefined} onClick={onDisplay}>Display</a>
+        <a href="/dm" aria-current={!isPlayersView ? 'page' : undefined} onClick={onViewNavigate}>DM</a>
+        <a href="/" aria-current={isPlayersView ? 'page' : undefined} onClick={onViewNavigate}>Players</a>
       </nav>
       <div className="session-controls">
         <label className="visually-hidden" htmlFor="session-select">Session</label>
@@ -249,6 +265,8 @@ function GridCanvas({
   areaColors = {},
   areaOpacity = 0,
   cellEdges = {},
+  reachCells = {},
+  reachLineWidth = 1,
   burstMarkers = {},
   notVisibleCells = [],
   onCellClick,
@@ -267,6 +285,8 @@ function GridCanvas({
   areaColors?: Record<string, string[]>
   areaOpacity?: number
   cellEdges?: Record<string, CellEdges>
+  reachCells?: Record<string, string[]>
+  reachLineWidth?: number
   burstMarkers?: Record<string, BurstMarker[]>
   notVisibleCells?: string[]
   onCellClick?: (column: number, row: number) => void
@@ -282,6 +302,7 @@ function GridCanvas({
       gridLineWidth={fixed ? gridLineWidth : 1} outlineLineWidth={fixed ? outlineLineWidth : 3}
       showLabels={showLabels} cellColors={cellColors} objectOpacity={objectOpacity}
       areaColors={areaColors} areaOpacity={areaOpacity} cellEdges={cellEdges}
+      reachCells={reachCells} reachLineWidth={fixed ? reachLineWidth : 1}
       burstMarkers={burstMarkers} notVisibleCells={notVisibleCells}
       onCellClick={onCellClick} placementSize={placementSize} selectedPosition={selectedPosition} />
   }
@@ -322,6 +343,7 @@ function GridCanvas({
               const objectFill = objectOpacity < 1 ? colors?.map((color) => transparentColor(color, objectOpacity)) : colors
               const areaFill = areaColors[cellPosition]
               const edges = cellEdges[cellPosition]
+              const reaches = reachCells[cellPosition]
               const markers = burstMarkers[cellPosition]
               const isNotVisible = notVisibleCellSet.has(cellPosition)
               const canPlace = (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
@@ -330,7 +352,7 @@ function GridCanvas({
                   key={column}
                   className={[
                     onCellClick ? (canPlace ? 'interactive-cell' : 'unavailable-cell') : '',
-                    edges || markers ? 'area-edge-cell' : '',
+                    edges || reaches || markers ? 'area-edge-cell' : '',
                     isNotVisible ? 'not-visible-cell' : '',
                   ].filter(Boolean).join(' ') || undefined}
                   role={onCellClick ? 'button' : undefined}
@@ -362,6 +384,21 @@ function GridCanvas({
                       <path d="m3 3 18 18" />
                     </svg>
                   )}
+                  {reaches && (
+                    <svg className="reach-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                      <defs>
+                        <linearGradient id={`reach-${fixed ? 'display' : 'preview'}-${row}-${column}`}
+                          x1="0" y1="0" x2="100" y2="0" gradientUnits="userSpaceOnUse">
+                          {reaches.flatMap((color, index) => [
+                            <stop key={`reach-start-${index}`} offset={`${index * 100 / reaches.length}%`} stopColor={color} />,
+                            <stop key={`reach-end-${index}`} offset={`${(index + 1) * 100 / reaches.length}%`} stopColor={color} />,
+                          ])}
+                        </linearGradient>
+                      </defs>
+                      <path d={REACH_HATCH_PATH} stroke={`url(#reach-${fixed ? 'display' : 'preview'}-${row}-${column})`}
+                        strokeWidth={fixed ? reachLineWidth : 1} vectorEffect="non-scaling-stroke" />
+                    </svg>
+                  )}
                   {edges && <AreaEdges edges={edges} lineWidth={fixed ? outlineLineWidth : 3} />}
                   {markers?.map((marker) => (
                     <span
@@ -388,7 +425,7 @@ function GridCanvas({
 }
 
 function DenseGridCanvas({
-  grid, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, notVisibleCells, onCellClick, placementSize, selectedPosition,
+  grid, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, reachCells, reachLineWidth, burstMarkers, notVisibleCells, onCellClick, placementSize, selectedPosition,
 }: {
   grid: GridDimensions
   fixed: boolean
@@ -402,6 +439,8 @@ function DenseGridCanvas({
   areaColors: Record<string, string[]>
   areaOpacity: number
   cellEdges: Record<string, CellEdges>
+  reachCells: Record<string, string[]>
+  reachLineWidth: number
   burstMarkers: Record<string, BurstMarker[]>
   notVisibleCells: string[]
   onCellClick?: (column: number, row: number) => void
@@ -454,6 +493,28 @@ function DenseGridCanvas({
         })
       }
       context.globalAlpha = 1
+      context.lineWidth = reachLineWidth * (fixed ? 1 : scale)
+      for (const [key, colors] of Object.entries(reachCells)) {
+        const [row, column] = key.split('-').map(Number)
+        const x = column * cellSize
+        const y = row * cellSize
+        const cellWidth = Math.min(cellSize, width - x)
+        const cellHeight = Math.min(cellSize, height - y)
+        colors.forEach((color, index) => {
+          context.save()
+          context.beginPath()
+          context.rect(x + index * cellWidth / colors.length, y, cellWidth / colors.length, cellHeight)
+          context.clip()
+          context.strokeStyle = color
+          context.beginPath()
+          for (const [x1, y1, x2, y2] of REACH_HATCH_LINES) {
+            context.moveTo(x + x1 * cellWidth / 100, y + y1 * cellHeight / 100)
+            context.lineTo(x + x2 * cellWidth / 100, y + y2 * cellHeight / 100)
+          }
+          context.stroke()
+          context.restore()
+        })
+      }
       const lineWidth = gridLineWidth * (fixed ? 1 : scale)
       context.strokeStyle = gridColor
       context.fillStyle = gridColor
@@ -563,7 +624,7 @@ function DenseGridCanvas({
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, burstMarkers, notVisibleCells, cursor, focused, onCellClick, placementSize])
+  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, reachCells, reachLineWidth, burstMarkers, notVisibleCells, cursor, focused, onCellClick, placementSize])
 
   return (
     <canvas
@@ -620,8 +681,11 @@ type ObjectItem = {
   type: 'object'
   color: string
   position: GridPosition | null
+  objectType?: typeof OBJECT_TYPES[number]
   visible?: boolean
   distance?: number
+  reach?: boolean
+  reachDistance?: number
   areaEffect?: typeof AREA_EFFECTS[number]
   size?: typeof OBJECT_SIZES[number]
   burstCorner?: typeof BURST_CORNERS[number]['value']
@@ -732,6 +796,8 @@ type EditorSession = SessionSummary & {
   displayGridColor?: string
   displayGridLineWidth?: number
   displayOutlineLineWidth?: number
+  displayReach?: boolean
+  displayReachLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
 }
@@ -748,6 +814,8 @@ type SessionChanges = {
   displayGridColor?: string
   displayGridLineWidth?: number
   displayOutlineLineWidth?: number
+  displayReach?: boolean
+  displayReachLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
 }
@@ -878,7 +946,7 @@ function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly 
 
   for (const item of items) {
     if (item.type !== 'object' || !item.position || (displayOnly && item.visible === false)) continue
-    const areaEffect = item.areaEffect ?? 'Emanation'
+    const areaEffect = item.areaEffect ?? 'Off'
     const { column: originColumn, row: originRow } = item.position
     const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
     const radius = (item.distance ?? 5) / 5
@@ -940,6 +1008,32 @@ function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly 
   return { edges, fills }
 }
 
+function getReachGeometry(items: EditorItem[], grid: GridDimensions, displayOnly = false) {
+  const { columns, rows } = gridCounts(grid)
+  const reaches: Record<string, string[]> = {}
+  for (const item of items) {
+    if (item.type !== 'object' || item.reach !== true || !item.position || (displayOnly && item.visible === false)) continue
+    const { column: originColumn, row: originRow } = item.position
+    const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
+    const radius = (item.reachDistance ?? 5) / 5
+    const inFootprint = (row: number, column: number) => (
+      row >= originRow && row < originRow + size && column >= originColumn && column < originColumn + size
+    )
+    for (let row = Math.max(0, originRow - radius); row <= Math.min(rows - 1, originRow + size - 1 + radius); row += 1) {
+      for (let column = Math.max(0, originColumn - radius); column <= Math.min(columns - 1, originColumn + size - 1 + radius); column += 1) {
+        if (inFootprint(row, column)) continue
+        const dx = Math.max(originColumn - column, 0, column - (originColumn + size - 1))
+        const dy = Math.max(originRow - row, 0, row - (originRow + size - 1))
+        if (Math.max(dx, dy) + Math.floor(Math.min(dx, dy) / 2) > radius) continue
+        const key = `${row}-${column}`
+        if (!reaches[key]) reaches[key] = []
+        reaches[key].push(item.color)
+      }
+    }
+  }
+  return reaches
+}
+
 function rowLabel(rowIndex: number) {
   let rowNumber = rowIndex + 1
   let label = ''
@@ -991,12 +1085,18 @@ function ItemsPanel({
   onSelectItem,
   onAddItem,
   onReorder,
+  showAddItem = true,
+  allowReorder = true,
+  isItemSelectable = () => true,
 }: {
   items: EditorItem[]
   selectedItemId: string
   onSelectItem: (id: string) => void
   onAddItem: () => void
   onReorder: (sourceId: string, targetId: string | null, after: boolean) => void
+  showAddItem?: boolean
+  allowReorder?: boolean
+  isItemSelectable?: (item: EditorItem) => boolean
 }) {
   const [draggedId, setDraggedId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{ id: string | null, after: boolean } | null>(null)
@@ -1030,12 +1130,12 @@ function ItemsPanel({
         {items.map((item, index) => (
           <li
             key={item.id}
-            draggable={item.type === 'object'}
+            draggable={allowReorder && item.type === 'object'}
             className={[
               draggedId === item.id ? 'item-dragging' : '',
               dropTarget?.id === item.id ? (dropTarget.after ? 'item-drop-after' : 'item-drop-before') : '',
             ].filter(Boolean).join(' ') || undefined}
-            onDragStart={item.type === 'object' ? (event) => {
+            onDragStart={allowReorder && item.type === 'object' ? (event) => {
               event.dataTransfer.effectAllowed = 'move'
               event.dataTransfer.setData('text/plain', item.id)
               setDraggedId(item.id)
@@ -1048,11 +1148,12 @@ function ItemsPanel({
             <button
               className="item-button"
               type="button"
-              aria-pressed={item.id === selectedItemId}
-              aria-keyshortcuts={item.type === 'object' ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
-              title={item.type === 'object' ? 'Drag to reorder, or use Alt+Left/Right' : undefined}
-              onClick={() => onSelectItem(item.id)}
-              onKeyDown={item.type === 'object' ? (event) => {
+              disabled={!isItemSelectable(item)}
+              aria-pressed={isItemSelectable(item) && item.id === selectedItemId}
+              aria-keyshortcuts={allowReorder && item.type === 'object' ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
+              title={allowReorder && item.type === 'object' ? 'Drag to reorder, or use Alt+Left/Right' : undefined}
+              onClick={() => { if (isItemSelectable(item)) onSelectItem(item.id) }}
+              onKeyDown={allowReorder && item.type === 'object' ? (event) => {
                 if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
                   || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
                 event.preventDefault()
@@ -1065,20 +1166,40 @@ function ItemsPanel({
                 aria-hidden="true"
                 style={item.type === 'object' ? { color: item.color } : undefined}
               >
-                {item.type === 'grid' ? '▦' : '◆'}
+                {item.type === 'grid'
+                  ? '▦'
+                  : item.objectType === 'player'
+                    ? <svg viewBox="0 0 16 16"><circle cx="8" cy="4.5" r="2.5" /><path d="M3 14c.2-3.1 1.8-4.7 5-4.7s4.8 1.6 5 4.7z" /></svg>
+                    : item.objectType === 'npc'
+                      ? <svg viewBox="0 0 16 16"><rect x="1.5" y="2" width="13" height="9.5" rx="1.5" /><path d="M6 14h4M8 11.5V14" /></svg>
+                      : <svg viewBox="0 0 16 16"><path d="m2 4.5 6-3 6 3v7l-6 3-6-3z" /><path d="m2 4.5 6 3 6-3M8 7.5v7" /></svg>}
               </span>
               <span className="item-name">{item.name}</span>
+              {allowReorder && item.type === 'object' && (
+                <span className="item-drag-handle" aria-hidden="true">
+                  <svg viewBox="0 0 12 16">
+                    <circle cx="3" cy="3" r="1.25" />
+                    <circle cx="9" cy="3" r="1.25" />
+                    <circle cx="3" cy="8" r="1.25" />
+                    <circle cx="9" cy="8" r="1.25" />
+                    <circle cx="3" cy="13" r="1.25" />
+                    <circle cx="9" cy="13" r="1.25" />
+                  </svg>
+                </span>
+              )}
             </button>
           </li>
         ))}
-        <li
-          className={dropTarget && dropTarget.id === null ? 'item-drop-before' : undefined}
-          onDragOver={(event) => dragOver(event, null)}
-          onDragLeave={dragLeave}
-          onDrop={(event) => drop(event, null)}
-        >
-          <button className="add-item-button" type="button" aria-label="Add item" onClick={onAddItem}>+</button>
-        </li>
+        {showAddItem && (
+          <li
+            className={dropTarget && dropTarget.id === null ? 'item-drop-before' : undefined}
+            onDragOver={(event) => dragOver(event, null)}
+            onDragLeave={dragLeave}
+            onDrop={(event) => drop(event, null)}
+          >
+            <button className="add-item-button" type="button" aria-label="Add item" onClick={onAddItem}>+</button>
+          </li>
+        )}
       </ul>
     </aside>
   )
@@ -1172,6 +1293,14 @@ function GridProperties({
         <NumericGridControl id="display-outline-line-width" label="Outline line width" value={session.displayOutlineLineWidth ?? 3}
           validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
           onChange={(value) => onUpdate({ displayOutlineLineWidth: value })} />
+        <label className="display-label-toggle">
+          <input type="checkbox" checked={session.displayReach ?? true}
+            onChange={(event) => onUpdate({ displayReach: event.currentTarget.checked })} />
+          Show reach on display
+        </label>
+        <NumericGridControl id="display-reach-line-width" label="Reach line width" value={session.displayReachLineWidth ?? 1}
+          validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
+          onChange={(value) => onUpdate({ displayReachLineWidth: value })} />
         <div className="object-property-control">
           <label htmlFor="display-grid-style">Grid display</label>
           <select id="display-grid-style" value={session.displayGridStyle ?? 'full'} onChange={(event) => {
@@ -1351,19 +1480,23 @@ function RotationControl({ kind, label, onRotate }: {
 function ObjectProperties({
   item,
   grid,
+  canChangeObjectType,
   onRename,
   onColorChange,
   onPropertiesChange,
 }: {
   item: ObjectItem
   grid: GridDimensions
+  canChangeObjectType: boolean
   onRename: (id: string, name: string) => void
   onColorChange: (id: string, color: string) => void
-  onPropertiesChange: (id: string, changes: Pick<ObjectItem, 'distance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => void
+  onPropertiesChange: (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'reach' | 'reachDistance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => void
 }) {
   const [isPaletteOpen, setIsPaletteOpen] = useState(false)
   const [distanceInput, setDistanceInput] = useState(String(item.distance ?? 5))
   const [distanceError, setDistanceError] = useState(false)
+  const [reachDistanceInput, setReachDistanceInput] = useState(String(item.reachDistance ?? 5))
+  const [reachDistanceError, setReachDistanceError] = useState(false)
   const colorButtonRef = useRef<HTMLButtonElement>(null)
   const lineTemplates = useMemo(
     () => item.areaEffect === 'Line' ? getLineTemplates(item.distance ?? 5, grid) : [],
@@ -1373,98 +1506,141 @@ function ObjectProperties({
   const rotate = (step: number) => onPropertiesChange(item.id, rotationChanges(item, grid, step))
 
   return (
-    <>
-      <dl className="property-list item-properties">
-        <div>
-          <dt>Name</dt>
-          <dd>
-            <EditableName
-              name={item.name}
-              inputLabel="Item name"
-              editLabel="Edit name"
-              onSave={(name) => onRename(item.id, name)}
-            />
-          </dd>
-        </div>
-        <div>
-          <dt>Position</dt>
-          <dd>{item.position ? cellLabel(item.position.column, item.position.row) : 'Not placed'}</dd>
-        </div>
-      </dl>
-      <div
-        className="object-color-control"
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setIsPaletteOpen(false)
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && isPaletteOpen) {
-            setIsPaletteOpen(false)
-            colorButtonRef.current?.focus()
-          }
-        }}
-      >
-        <span>Color</span>
-        <button
-          ref={colorButtonRef}
-          type="button"
-          className="color-picker-button"
-          aria-label="Object color"
-          aria-expanded={isPaletteOpen}
-          aria-controls="object-color-palette"
-          onClick={() => setIsPaletteOpen((open) => !open)}
-        >
-          <span style={{ backgroundColor: item.color }} />
-        </button>
-        {isPaletteOpen && (
-          <div id="object-color-palette" className="color-palette" role="group" aria-label="Preset colors">
-            {COLOR_PALETTE.map((row) => (
-              <div className="color-palette-row" key={row[0]}>
-                {row.map((color) => (
-                  <button
-                    className="color-swatch"
-                    key={color}
-                    type="button"
-                    aria-label={`Color ${color}`}
-                    aria-pressed={item.color.toLowerCase() === color}
-                    title={color}
-                    onClick={() => {
-                      onColorChange(item.id, color)
-                      setIsPaletteOpen(false)
-                      colorButtonRef.current?.focus()
-                    }}
-                  >
-                    <span style={{ backgroundColor: color }} />
-                  </button>
-                ))}
-              </div>
-            ))}
+    <div className="object-properties-layout">
+      <fieldset className="property-section object-properties-section">
+        <legend>Object</legend>
+        <dl className="property-list item-properties">
+          <div>
+            <dt>Name</dt>
+            <dd>
+              <EditableName
+                name={item.name}
+                inputLabel="Item name"
+                editLabel="Edit name"
+                onSave={(name) => onRename(item.id, name)}
+              />
+            </dd>
+          </div>
+          <div>
+            <dt>Position</dt>
+            <dd>{item.position ? cellLabel(item.position.column, item.position.row) : 'Not placed'}</dd>
+          </div>
+        </dl>
+        {canChangeObjectType && (
+          <div className="object-property-control">
+            <label htmlFor="object-type">Object type</label>
+            <select
+              id="object-type"
+              value={item.objectType ?? 'item'}
+              onChange={(event) => {
+                const objectType = OBJECT_TYPES.find((option) => option === event.currentTarget.value)
+                if (!objectType) throw new Error('Invalid object type')
+                if (objectType === 'item') {
+                  onPropertiesChange(item.id, { objectType, reach: undefined, reachDistance: undefined })
+                } else {
+                  onPropertiesChange(item.id, {
+                    objectType,
+                    reach: item.reach ?? false,
+                    reachDistance: item.reachDistance ?? 5,
+                  })
+                }
+              }}
+            >
+              <option value="item">Item</option>
+              <option value="player">Player</option>
+              <option value="npc">NPC</option>
+            </select>
           </div>
         )}
-      </div>
-      <div className="object-property-control">
-        <label htmlFor="object-distance">Distance</label>
-        <input
-          id="object-distance"
-          type="number"
-          min={5}
-          step={5}
-          value={distanceInput}
-          aria-invalid={distanceError}
-          aria-describedby={distanceError ? 'distance-error' : undefined}
-          onChange={(event) => {
-            const value = event.currentTarget.value
-            const distance = event.currentTarget.valueAsNumber
-            const valid = Number.isFinite(distance) && distance >= 5 && distance % 5 === 0
-            setDistanceInput(value)
-            setDistanceError(!valid)
-            if (valid) onPropertiesChange(item.id, { distance })
+        <div
+          className="object-color-control"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setIsPaletteOpen(false)
           }}
-        />
-        {distanceError && <span id="distance-error" className="property-error" role="alert">Enter a multiple of 5, at least 5.</span>}
-      </div>
-      <fieldset className="area-effect-control">
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && isPaletteOpen) {
+              setIsPaletteOpen(false)
+              colorButtonRef.current?.focus()
+            }
+          }}
+        >
+          <span>Color</span>
+          <button
+            ref={colorButtonRef}
+            type="button"
+            className="color-picker-button"
+            aria-label="Object color"
+            aria-expanded={isPaletteOpen}
+            aria-controls="object-color-palette"
+            onClick={() => setIsPaletteOpen((open) => !open)}
+          >
+            <span style={{ backgroundColor: item.color }} />
+          </button>
+          {isPaletteOpen && (
+            <div id="object-color-palette" className="color-palette" role="group" aria-label="Preset colors">
+              {COLOR_PALETTE.map((row) => (
+                <div className="color-palette-row" key={row[0]}>
+                  {row.map((color) => (
+                    <button
+                      className="color-swatch"
+                      key={color}
+                      type="button"
+                      aria-label={`Color ${color}`}
+                      aria-pressed={item.color.toLowerCase() === color}
+                      title={color}
+                      onClick={() => {
+                        onColorChange(item.id, color)
+                        setIsPaletteOpen(false)
+                        colorButtonRef.current?.focus()
+                      }}
+                    >
+                      <span style={{ backgroundColor: color }} />
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="object-property-control">
+          <label htmlFor="object-size">Size</label>
+          <select
+            id="object-size"
+            value={item.size ?? 'S/M'}
+            onChange={(event) => {
+              const size = OBJECT_SIZES.find((option) => option === event.currentTarget.value)
+              if (!size) throw new Error('Invalid object size')
+              onPropertiesChange(item.id, { size })
+            }}
+          >
+            {OBJECT_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
+          </select>
+        </div>
+      </fieldset>
+      <fieldset className="property-section area-effect-section">
         <legend>Area of effect</legend>
-        <div className="area-effect-options">
+        <div className="object-property-control">
+          <label htmlFor="object-distance">Area of effect distance</label>
+          <input
+            id="object-distance"
+            type="number"
+            min={5}
+            step={5}
+            value={distanceInput}
+            aria-invalid={distanceError}
+            aria-describedby={distanceError ? 'distance-error' : undefined}
+            onChange={(event) => {
+              const value = event.currentTarget.value
+              const distance = event.currentTarget.valueAsNumber
+              const valid = Number.isFinite(distance) && distance >= 5 && distance % 5 === 0
+              setDistanceInput(value)
+              setDistanceError(!valid)
+              if (valid) onPropertiesChange(item.id, { distance })
+            }}
+          />
+          {distanceError && <span id="distance-error" className="property-error" role="alert">Enter a multiple of 5, at least 5.</span>}
+        </div>
+        <div className="area-effect-options" role="group" aria-label="Area of effect type">
           {AREA_EFFECTS.map((effect) => (
             <label key={effect}>
               <input
@@ -1472,67 +1648,89 @@ function ObjectProperties({
                 type="radio"
                 name="area-effect"
                 value={effect}
-                checked={(item.areaEffect ?? 'Emanation') === effect}
+                checked={(item.areaEffect ?? 'Off') === effect}
                 onChange={() => onPropertiesChange(item.id, { areaEffect: effect })}
               />
               <span>{effect}</span>
             </label>
           ))}
         </div>
+        {item.areaEffect === 'Burst' && (
+          <fieldset className="area-effect-control">
+            <legend>Burst corner</legend>
+            <div className="area-effect-options burst-corner-options">
+              {BURST_CORNERS.map((corner) => (
+                <label key={corner.value}>
+                  <input
+                    className="visually-hidden"
+                    type="radio"
+                    name="burst-corner"
+                    value={corner.value}
+                    checked={(item.burstCorner ?? 'top-left') === corner.value}
+                    onChange={() => onPropertiesChange(item.id, { burstCorner: corner.value })}
+                  />
+                  <span>{corner.label}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {item.areaEffect === 'Cone' && (
+          <RotationControl
+            kind="Cone"
+            label={`${DIRECTIONS.find((direction) => direction.value === CONE_ORIENTATIONS[getConeOrientation(item)].direction)!.label} · ${BURST_CORNERS.find((corner) => corner.value === CONE_ORIENTATIONS[getConeOrientation(item)].corner)!.label}`}
+            onRotate={rotate}
+          />
+        )}
+        {item.areaEffect === 'Line' && (
+          <RotationControl
+            kind="Line"
+            label={`${Math.round(getLineTemplate(item, lineTemplates).angle * 100) / 100}° clockwise from north`}
+            onRotate={rotate}
+          />
+        )}
       </fieldset>
-      {item.areaEffect === 'Burst' && (
-        <fieldset className="area-effect-control">
-          <legend>Burst corner</legend>
-          <div className="area-effect-options burst-corner-options">
-            {BURST_CORNERS.map((corner) => (
-              <label key={corner.value}>
-                <input
-                  className="visually-hidden"
-                  type="radio"
-                  name="burst-corner"
-                  value={corner.value}
-                  checked={(item.burstCorner ?? 'top-left') === corner.value}
-                  onChange={() => onPropertiesChange(item.id, { burstCorner: corner.value })}
-                />
-                <span>{corner.label}</span>
-              </label>
-            ))}
+      {(item.objectType === 'player' || item.objectType === 'npc') && (
+        <fieldset className="property-section reach-section">
+          <legend>Reach</legend>
+          <label className="reach-toggle" htmlFor="reach-enabled">
+            Reach enabled
+            <input
+              id="reach-enabled"
+              type="checkbox"
+              checked={item.reach ?? false}
+              onChange={(event) => onPropertiesChange(item.id, { reach: event.currentTarget.checked })}
+            />
+          </label>
+          <div className="object-property-control">
+            <label htmlFor="reach-distance">Reach distance</label>
+            <input
+              id="reach-distance"
+              type="number"
+              min={5}
+              step={5}
+              value={reachDistanceInput}
+              aria-invalid={reachDistanceError}
+              aria-describedby={reachDistanceError ? 'reach-distance-error' : undefined}
+              onChange={(event) => {
+                const value = event.currentTarget.value
+                const distance = event.currentTarget.valueAsNumber
+                const valid = Number.isFinite(distance) && distance >= 5 && distance % 5 === 0
+                setReachDistanceInput(value)
+                setReachDistanceError(!valid)
+                if (valid) onPropertiesChange(item.id, { reachDistance: distance })
+              }}
+            />
+            {reachDistanceError && <span id="reach-distance-error" className="property-error" role="alert">Enter a multiple of 5, at least 5.</span>}
           </div>
         </fieldset>
       )}
-      {item.areaEffect === 'Cone' && (
-        <RotationControl
-          kind="Cone"
-          label={`${DIRECTIONS.find((direction) => direction.value === CONE_ORIENTATIONS[getConeOrientation(item)].direction)!.label} · ${BURST_CORNERS.find((corner) => corner.value === CONE_ORIENTATIONS[getConeOrientation(item)].corner)!.label}`}
-          onRotate={rotate}
-        />
-      )}
-      {item.areaEffect === 'Line' && (
-        <RotationControl
-          kind="Line"
-          label={`${Math.round(getLineTemplate(item, lineTemplates).angle * 100) / 100}° clockwise from north`}
-          onRotate={rotate}
-        />
-      )}
-      <div className="object-property-control">
-        <label htmlFor="object-size">Size</label>
-        <select
-          id="object-size"
-          value={item.size ?? 'S/M'}
-          onChange={(event) => {
-            const size = OBJECT_SIZES.find((option) => option === event.currentTarget.value)
-            if (!size) throw new Error('Invalid object size')
-            onPropertiesChange(item.id, { size })
-          }}
-        >
-          {OBJECT_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
-        </select>
-      </div>
-    </>
+    </div>
   )
 }
 
 function EditorPage({
+  playersView,
   session,
   isBusy,
   onUpdate,
@@ -1542,6 +1740,7 @@ function EditorPage({
   onSetDisplaySession,
   onLaunchPiDisplay,
 }: {
+  playersView: boolean
   session: EditorSession
   isBusy: boolean
   onUpdate: (changes: SessionChanges) => void
@@ -1553,16 +1752,30 @@ function EditorPage({
 }) {
   const { cellSize, items } = session
   const grid = sessionGrid(session)
+  const pageItems = useMemo(
+    () => playersView
+      ? items.filter((item): item is ObjectItem => item.type === 'object' && item.objectType === 'player' && item.visible !== false)
+      : items,
+    [items, playersView],
+  )
+  const listItems = useMemo(
+    () => playersView
+      ? items.filter((item): item is ObjectItem => item.type === 'object' && item.visible !== false)
+      : items,
+    [items, playersView],
+  )
   const [selectedItemId, setSelectedItemId] = useState(() => {
     const id = objectIdFromLocation()
-    return id && items.some((item) => item.type === 'object' && item.id === id) ? id : 'grid'
+    if (id && pageItems.some((item) => item.type === 'object' && item.id === id)) return id
+    return playersView ? pageItems[0]?.id ?? '' : 'grid'
   })
-  const selectedItem = items.find((item) => item.id === selectedItemId)
+  const selectedItem = pageItems.find((item) => item.id === selectedItemId)
   const { columns, rows } = gridCounts(grid)
   const selectionQueue = useRef<Promise<void>>(Promise.resolve())
   const [selectionError, setSelectionError] = useState<string | null>(null)
 
   useEffect(() => {
+    if (playersView || !selectedItemId) return
     let active = true
     const operation = selectionQueue.current.catch(() => undefined).then(async () => {
       await apiRequest(`/api/sessions/${encodeURIComponent(session.id)}/selection`, {
@@ -1578,7 +1791,7 @@ function EditorPage({
       if (active) setSelectionError(`Unable to update display selection: ${getErrorMessage(error)}`)
     })
     return () => { active = false }
-  }, [session.id, selectedItemId])
+  }, [playersView, session.id, selectedItemId])
 
   const selectItem = useCallback((id: string) => {
     setSelectedItemId(id)
@@ -1588,14 +1801,14 @@ function EditorPage({
   useEffect(() => {
     const selectFromLocation = () => {
       const id = objectIdFromLocation()
-      const object = items.find((item) => item.type === 'object' && item.id === id)
-      setSelectedItemId(object?.id ?? 'grid')
-      if (!object) setEditorPath(null, true)
+      const object = pageItems.find((item) => item.type === 'object' && item.id === id)
+      setSelectedItemId(object?.id ?? (playersView ? pageItems[0]?.id ?? '' : 'grid'))
+      if (!object && !playersView) setEditorPath(null, true)
     }
     selectFromLocation()
     window.addEventListener('popstate', selectFromLocation)
     return () => window.removeEventListener('popstate', selectFromLocation)
-  }, [items])
+  }, [pageItems, playersView])
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1604,19 +1817,19 @@ function EditorPage({
       if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return
 
       if (event.key === 'PageUp' || event.key === 'PageDown') {
-        if (items.length < 2) return
-        const index = items.findIndex((item) => item.id === selectedItemId)
+        if (pageItems.length < 2) return
+        const index = pageItems.findIndex((item) => item.id === selectedItemId)
         if (index < 0) return
         const step = event.key === 'PageDown' ? 1 : -1
         event.preventDefault()
-        selectItem(items[(index + step + items.length) % items.length].id)
+        selectItem(pageItems[(index + step + pageItems.length) % pageItems.length].id)
         return
       }
 
       if (selectedItem?.type === 'object') {
         if (event.key === 'Insert') {
           event.preventDefault()
-          const index = AREA_EFFECTS.indexOf(selectedItem.areaEffect ?? 'Emanation')
+          const index = AREA_EFFECTS.indexOf(selectedItem.areaEffect ?? 'Off')
           const areaEffect = AREA_EFFECTS[(index + 1) % AREA_EFFECTS.length]
           onUpdate({ items: items.map((item) => item.id === selectedItem.id ? { ...selectedItem, areaEffect } : item) })
           return
@@ -1655,9 +1868,30 @@ function EditorPage({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [cellSize, grid.width, grid.height, isBusy, items, onUpdate, selectItem, selectedItem, selectedItemId])
+  }, [cellSize, grid.width, grid.height, isBusy, onUpdate, pageItems, selectItem, selectedItem, selectedItemId])
 
-  if (!selectedItem) throw new Error('Selected editor item was not found')
+  if (!selectedItem) {
+    if (!playersView) throw new Error('Selected editor item was not found')
+    return (
+      <main className="editor-page">
+        <div className="editor-layout">
+          <ItemsPanel
+            items={listItems}
+            selectedItemId=""
+            onSelectItem={selectItem}
+            onAddItem={() => {}}
+            onReorder={() => {}}
+            showAddItem={false}
+            allowReorder={false}
+            isItemSelectable={(item) => item.type === 'object' && item.objectType === 'player'}
+          />
+          <section className="workspace panel">
+            <p className="empty-players-message">No visible players yet. Set an object to Player and show it in DM.</p>
+          </section>
+        </div>
+      </main>
+    )
+  }
 
   const addObjectItem = () => {
     const item: ObjectItem = {
@@ -1666,9 +1900,10 @@ function EditorPage({
       type: 'object',
       color: randomColor(),
       position: null,
-      visible: true,
+      objectType: 'item',
+      visible: false,
       distance: 5,
-      areaEffect: 'Emanation',
+      areaEffect: 'Off',
       size: 'S/M',
       burstCorner: 'top-left',
       coneDirection: 'north',
@@ -1689,7 +1924,7 @@ function EditorPage({
     )) })
   }
 
-  const changeObjectProperties = (id: string, changes: Pick<ObjectItem, 'distance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => {
+  const changeObjectProperties = (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'reach' | 'reachDistance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => {
     onUpdate({ items: items.map((item) => (
       item.id === id && item.type === 'object' ? { ...item, ...changes } : item
     )) })
@@ -1701,7 +1936,11 @@ function EditorPage({
     )) })
   }
 
-  const cellColors = getCellColors(items, grid)
+  const canvasItems = playersView
+    ? items.filter((item): item is ObjectItem => item.type === 'object' && item.visible !== false)
+    : items
+  const cellColors = getCellColors(canvasItems, grid)
+  const reachCells = getReachGeometry(canvasItems, grid)
   const columnStep = Math.max(1, Math.ceil(columns / 100))
   const rowStep = Math.max(1, Math.ceil(rows / 100))
   const onCellClick = selectedItem.type === 'object'
@@ -1710,7 +1949,7 @@ function EditorPage({
 
   const deleteItem = (id: string) => {
     onUpdate({ items: items.filter((item) => item.id !== id) })
-    if (selectedItemId === id) selectItem('grid')
+    if (selectedItemId === id) selectItem(playersView ? pageItems.find((item) => item.id !== id)?.id ?? '' : 'grid')
   }
 
   const reorderItems = (sourceId: string, targetId: string | null, after: boolean) => {
@@ -1731,11 +1970,14 @@ function EditorPage({
       {selectionError && <p className="session-error" role="alert">{selectionError}</p>}
       <div className="editor-layout">
         <ItemsPanel
-          items={items}
+          items={listItems}
           selectedItemId={selectedItemId}
           onSelectItem={selectItem}
           onAddItem={addObjectItem}
           onReorder={reorderItems}
+          showAddItem={!playersView}
+          allowReorder={!playersView}
+          isItemSelectable={(item) => !playersView || (item.type === 'object' && item.objectType === 'player')}
         />
         <section className="workspace panel" aria-label="Canvas preview">
           <div className="canvas-stage">
@@ -1767,9 +2009,10 @@ function EditorPage({
               <GridCanvas
                 grid={grid}
                 cellColors={cellColors}
-                cellEdges={getAreaGeometry(items, grid).edges}
-                burstMarkers={getBurstMarkers(items, grid)}
-                notVisibleCells={getNotVisibleCells(items, grid)}
+                cellEdges={getAreaGeometry(canvasItems, grid).edges}
+                reachCells={reachCells}
+                burstMarkers={getBurstMarkers(canvasItems, grid)}
+                notVisibleCells={getNotVisibleCells(canvasItems, grid)}
                 onCellClick={onCellClick}
                 placementSize={selectedItem.type === 'object' ? OBJECT_SIZE_CELLS[selectedItem.size ?? 'S/M'] : undefined}
                 selectedPosition={selectedItem.type === 'object' ? selectedItem.position : undefined}
@@ -1778,27 +2021,29 @@ function EditorPage({
           </div>
           <footer className="workspace-footer"><span>{grid.width} × {grid.height} px</span><span>{columns} × {rows} cells</span></footer>
         </section>
-        <aside className={`properties-panel panel has-delete-button has-secondary-button${selectedItem.type === 'grid' ? ' has-tertiary-button' : ''}`} aria-label="Properties">
+        <aside className={`properties-panel panel has-delete-button${playersView ? '' : ' has-secondary-button'}${selectedItem.type === 'grid' ? ' has-tertiary-button' : ''}`} aria-label="Properties">
           {selectedItem.type === 'object' && (
             <>
-              <button
-                className="visibility-object-button"
-                type="button"
-                aria-label="Show object on display"
-                aria-pressed={selectedItem.visible !== false}
-                title={selectedItem.visible !== false ? 'Hide on display' : 'Show on display'}
-                onClick={() => onUpdate({
-                  items: items.map((item) => item.id === selectedItem.id && item.type === 'object'
-                    ? { ...item, visible: item.visible === false }
-                    : item),
-                })}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
-                  <circle cx="12" cy="12" r="3" />
-                  {selectedItem.visible === false && <path d="M3 3l18 18" />}
-                </svg>
-              </button>
+              {!playersView && (
+                <button
+                  className="visibility-object-button"
+                  type="button"
+                  aria-label="Show object on display"
+                  aria-pressed={selectedItem.visible !== false}
+                  title={selectedItem.visible !== false ? 'Hide on display' : 'Show on display'}
+                  onClick={() => onUpdate({
+                    items: items.map((item) => item.id === selectedItem.id && item.type === 'object'
+                      ? { ...item, visible: item.visible === false }
+                      : item),
+                  })}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {selectedItem.visible === false && <path d="M3 3l18 18" />}
+                  </svg>
+                </button>
+              )}
               <HoldToDeleteButton kind="object" onDelete={() => deleteItem(selectedItem.id)} />
             </>
           )}
@@ -1844,6 +2089,7 @@ function EditorPage({
               key={selectedItem.id}
               item={selectedItem}
               grid={grid}
+              canChangeObjectType={!playersView}
               onRename={renameItem}
               onColorChange={changeItemColor}
               onPropertiesChange={changeObjectProperties}
@@ -1855,7 +2101,7 @@ function EditorPage({
   )
 }
 
-function EditorApp() {
+function EditorApp({ playersView }: { playersView: boolean }) {
   const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [activeSession, setActiveSession] = useState<EditorSession | null>(null)
   const activeSessionRef = useRef<EditorSession | null>(null)
@@ -1882,6 +2128,7 @@ function EditorApp() {
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
           displayOutlineLineWidth: session.displayOutlineLineWidth,
+          displayReach: session.displayReach, displayReachLineWidth: session.displayReachLineWidth,
           displayGridLabels: session.displayGridLabels,
           displaySelectedObject: session.displaySelectedObject,
         }),
@@ -1997,6 +2244,22 @@ function EditorApp() {
     } catch (error) {
       setSaveStatus('Save failed')
       throw error
+    }
+  }
+
+  const navigateView = async (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (isLoading || isSwitching || !activeSessionRef.current) return
+    const path = event.currentTarget.pathname
+    setIsSwitching(true)
+    setErrorMessage(null)
+    try {
+      await flushActiveSession()
+      window.location.assign(path)
+    } catch (error) {
+      setIsSwitching(false)
+      setErrorMessage(`Unable to save session before changing views: ${getErrorMessage(error)}`)
     }
   }
 
@@ -2218,6 +2481,7 @@ function EditorApp() {
   return (
     <>
       <Navigation
+        isPlayersView={playersView}
         sessions={sessions}
         activeSessionId={activeSession?.id || ''}
         displaySessionId={displaySessionId}
@@ -2227,6 +2491,7 @@ function EditorApp() {
         onCreateSession={createSession}
         onImportSession={importSession}
         onExportSession={exportSession}
+        onViewNavigate={navigateView}
         onDisplay={openDisplay}
       />
       {errorMessage && (
@@ -2243,6 +2508,7 @@ function EditorApp() {
       {activeSession && (
         <EditorPage
           key={activeSession.id}
+          playersView={playersView}
           session={activeSession}
           isBusy={isSwitching}
           onUpdate={updateActiveSession}
@@ -2285,6 +2551,9 @@ function DisplayApp() {
           || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 10))
         || ('displayOutlineLineWidth' in loaded && (typeof loaded.displayOutlineLineWidth !== 'number'
           || !Number.isInteger(loaded.displayOutlineLineWidth) || loaded.displayOutlineLineWidth <= 0 || loaded.displayOutlineLineWidth > 10))
+        || ('displayReach' in loaded && typeof loaded.displayReach !== 'boolean')
+        || ('displayReachLineWidth' in loaded && (typeof loaded.displayReachLineWidth !== 'number'
+          || !Number.isInteger(loaded.displayReachLineWidth) || loaded.displayReachLineWidth <= 0 || loaded.displayReachLineWidth > 10))
         || ('displayGridLabels' in loaded && typeof loaded.displayGridLabels !== 'boolean')
         || ('displaySelectedObject' in loaded && typeof loaded.displaySelectedObject !== 'boolean')
         || ('selectedObjectId' in loaded && loaded.selectedObjectId !== null && typeof loaded.selectedObjectId !== 'string')
@@ -2311,6 +2580,7 @@ function DisplayApp() {
   const objectOpacity = DISPLAY_FILL_OPACITY[objectStyle]
   const areaOpacity = DISPLAY_FILL_OPACITY[session?.displayAreaStyle ?? 'outline']
   const areas = session && grid && getAreaGeometry(session.items, grid, true, objectStyle !== 'fill', areaOpacity > 0)
+  const reachCells = session && grid && session.displayReach !== false ? getReachGeometry(session.items, grid, true) : {}
   const selectedObject = session?.displaySelectedObject
     ? session.items.find((item): item is ObjectItem => item.type === 'object'
       && item.id === session.selectedObjectId && item.visible !== false && item.position !== null)
@@ -2337,6 +2607,8 @@ function DisplayApp() {
               areaColors={areas.fills}
               areaOpacity={areaOpacity}
               cellEdges={areas.edges}
+              reachCells={reachCells}
+              reachLineWidth={session.displayReachLineWidth ?? 1}
               burstMarkers={getBurstMarkers(session.items, grid, true)}
               fixed
             />
@@ -2360,9 +2632,7 @@ function DisplayApp() {
 }
 
 function App() {
-  return isEditor
-    ? <EditorApp />
-    : <DisplayApp />
+  return isDisplay ? <DisplayApp /> : <EditorApp playersView={!isDm} />
 }
 
 const root = document.getElementById('root')
