@@ -52,16 +52,17 @@ const EDGE_DIRECTIONS = [
   ['bottom', 1, 0],
   ['left', 0, -1],
 ] as const
-const REACH_HATCH_LINES = Array.from({ length: 4 }, (_, index) => {
-  const diagonal = (index + 1) * 40
-  return [
+function createReachHatchPattern(diagonals: number[]) {
+  const lines = diagonals.map((diagonal) => [
     Math.max(0, diagonal - 100),
     Math.min(diagonal, 100),
     Math.min(diagonal, 100),
     Math.max(0, diagonal - 100),
-  ] as const
-})
-const REACH_HATCH_PATH = REACH_HATCH_LINES.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join('')
+  ] as const)
+  return { lines, path: lines.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join('') }
+}
+const PREVIEW_REACH_HATCH = createReachHatchPattern([40, 80, 120, 160])
+const DISPLAY_REACH_HATCH = createReachHatchPattern([50, 150])
 const COLOR_PALETTE = [
   ['#8b5cf6', '#a855f7', '#d946ef', '#ec4899'],
   ['#6366f1', '#a78bfa', '#e879f9', '#f472b6', '#fb7185'],
@@ -395,7 +396,7 @@ function GridCanvas({
                           ])}
                         </linearGradient>
                       </defs>
-                      <path d={REACH_HATCH_PATH} stroke={`url(#reach-${fixed ? 'display' : 'preview'}-${row}-${column})`}
+                      <path d={(fixed ? DISPLAY_REACH_HATCH : PREVIEW_REACH_HATCH).path} stroke={`url(#reach-${fixed ? 'display' : 'preview'}-${row}-${column})`}
                         strokeWidth={fixed ? reachLineWidth : 1} vectorEffect="non-scaling-stroke" />
                     </svg>
                   )}
@@ -507,7 +508,7 @@ function DenseGridCanvas({
           context.clip()
           context.strokeStyle = color
           context.beginPath()
-          for (const [x1, y1, x2, y2] of REACH_HATCH_LINES) {
+          for (const [x1, y1, x2, y2] of (fixed ? DISPLAY_REACH_HATCH : PREVIEW_REACH_HATCH).lines) {
             context.moveTo(x + x1 * cellWidth / 100, y + y1 * cellHeight / 100)
             context.lineTo(x + x2 * cellWidth / 100, y + y2 * cellHeight / 100)
           }
