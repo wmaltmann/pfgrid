@@ -98,7 +98,8 @@ test('import creates independent validated sessions without changing the display
   assert.equal(imported.cellHeight, 80)
   assert.equal(imported.cellSize, undefined)
   assert.equal(imported.displayOutlineLineWidth, 7)
-  assert.equal(imported.displayReach, false)
+  // The former Show reach on display setting is accepted on import but dropped.
+  assert.equal(imported.displayReach, undefined)
   assert.equal(imported.displayReachLineWidth, 4)
   // Legacy reach becomes the Reach area effect unless another area effect is already set.
   assert.deepEqual(imported.items, [
@@ -142,6 +143,8 @@ test('import creates independent validated sessions without changing the display
     { ...exported, displayCellStretch: -1 },
     { ...exported, displayCellStretchCurve: 0.05 },
     { ...exported, displayCellStretchCurve: '1' },
+    { ...exported, displayVerticalStretch: 101 },
+    { ...exported, displayVerticalStretchCurve: 3.5 },
     { ...exported, cellWidth: 40, cellHeight: 71 },
     { ...exported, items: exported.items.map((item) => item.type === 'object' ? { ...item, player: 'yes' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'npc' ? { ...item, objectType: 'monster' } : item) },
@@ -169,18 +172,18 @@ test('import creates independent validated sessions without changing the display
     return JSON.parse(event.slice('data: '.length))
   }
   assert.equal((await nextDisplaySession()).id, displayBefore.id)
-  for (const displayReach of [true, false]) {
+  for (const displayReachLineWidth of [2, 3]) {
     const update = await fetch(`${base}/api/sessions/${displayBefore.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...displayBefore, displayReach }),
+      body: JSON.stringify({ ...displayBefore, displayReachLineWidth }),
     })
     assert.equal(update.status, 200)
-    assert.equal((await update.json()).displayReach, displayReach)
-    assert.equal((await nextDisplaySession()).displayReach, displayReach)
-    assert.equal((await (await fetch(`${base}/api/display-session`)).json()).displayReach, displayReach)
+    assert.equal((await update.json()).displayReachLineWidth, displayReachLineWidth)
+    assert.equal((await nextDisplaySession()).displayReachLineWidth, displayReachLineWidth)
+    assert.equal((await (await fetch(`${base}/api/display-session`)).json()).displayReachLineWidth, displayReachLineWidth)
     const saved = JSON.parse(await readFile(join(directory, 'data', 'sessions.json'), 'utf8'))
-    assert.equal(saved.sessions.find((session) => session.id === displayBefore.id).displayReach, displayReach)
+    assert.equal(saved.sessions.find((session) => session.id === displayBefore.id).displayReachLineWidth, displayReachLineWidth)
   }
 
   const stretched = {
@@ -209,4 +212,21 @@ test('import creates independent validated sessions without changing the display
   assert.equal(curved.status, 200)
   assert.equal((await curved.json()).displayCellStretchCurve, 0.5)
   assert.equal((await place(7)).status, 400)
+
+  // Vertical stretch is independent: rows shrink from 10 to 8 while the 7 horizontal columns stay.
+  const placeRow = (row) => fetch(`${base}/api/sessions/${displayBefore.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...stretched, gridHeight: 300, displayVerticalStretch: 50,
+      items: [...stretched.items, { id: 'placed', type: 'object', name: 'Placed', color: '#ff0000', position: { row, column: 6 } }],
+    }),
+  })
+  const vertical = await placeRow(7)
+  assert.equal(vertical.status, 200)
+  const verticalSession = await vertical.json()
+  assert.equal(verticalSession.displayVerticalStretch, 50)
+  assert.equal(verticalSession.displayCellStretchCurve, 0.5)
+  assert.equal(verticalSession.displayVerticalStretchCurve, undefined)
+  assert.equal((await placeRow(8)).status, 400)
 })

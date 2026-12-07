@@ -153,7 +153,8 @@ function isStretchCurve(value: unknown): value is number {
 // Cells widen with distance d from the display's horizontal center: a cell's width is
 // cellWidth × (1 + stretch% × (d / halfWidth) ^ curve), reaching (100 + stretch)% at the
 // maximum width's left and right edges. Curve 1 is linear; below 1 the stretch builds
-// faster near the center and levels off toward the edges.
+// faster near the center and levels off toward the edges. Rows use the same functions
+// with heights for vertical stretch.
 // Must match gridColumnCount in server.js.
 function gridColumnCount(maxWidth: number, cellWidth: number, stretch: number, curve = 1) {
   if (stretch === 0) return Math.floor(maxWidth / cellWidth)
@@ -227,10 +228,13 @@ function displayGrid(session: EditorSession): GridDimensions {
   const maxWidth = session.gridWidth ?? CANVAS_WIDTH
   const stretch = session.displayCellStretch ?? 0
   const curve = session.displayCellStretchCurve ?? 1
+  const verticalStretch = session.displayVerticalStretch ?? 0
+  const verticalCurve = session.displayVerticalStretchCurve ?? 1
+  const maxHeight = session.gridHeight ?? CANVAS_HEIGHT
   const columns = gridColumnCount(maxWidth, cellWidth, stretch, curve)
-  const rows = Math.floor((session.gridHeight ?? CANVAS_HEIGHT) / cellHeight)
+  const rows = gridColumnCount(maxHeight, cellHeight, verticalStretch, verticalCurve)
   const columnEdges = stretchedColumnEdges(maxWidth, cellWidth, stretch, columns, curve)
-  const rowEdges = uniformEdges(rows, cellHeight)
+  const rowEdges = stretchedColumnEdges(maxHeight, cellHeight, verticalStretch, rows, verticalCurve)
   return { columns, rows, columnEdges, rowEdges, width: columnEdges[columns], height: rowEdges[rows] }
 }
 
@@ -935,11 +939,12 @@ type EditorSession = SessionSummary & {
   gridHeight?: number
   displayCellStretch?: number
   displayCellStretchCurve?: number
+  displayVerticalStretch?: number
+  displayVerticalStretchCurve?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
   displayOutlineLineWidth?: number
-  displayReach?: boolean
   displayReachLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
@@ -956,11 +961,12 @@ type SessionChanges = {
   gridHeight?: number
   displayCellStretch?: number
   displayCellStretchCurve?: number
+  displayVerticalStretch?: number
+  displayVerticalStretchCurve?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
   displayOutlineLineWidth?: number
-  displayReach?: boolean
   displayReachLineWidth?: number
   displayGridLabels?: boolean
   displaySelectedObject?: boolean
@@ -1408,13 +1414,20 @@ function GridProperties({
       </div>
       <fieldset className="display-settings">
         <legend>Display only</legend>
-        <NumericGridControl id="display-cell-stretch" label="Edge cell stretch" unit="%" value={session.displayCellStretch ?? 0}
+        <NumericGridControl id="display-cell-stretch" label="Horizontal edge stretch" unit="%" value={session.displayCellStretch ?? 0}
           validate={(value) => Number.isInteger(value) && value >= 0 && value <= 100 ? null : 'Enter a whole number from 0 to 100.'}
           onChange={(value) => onUpdate({ displayCellStretch: value })} />
-        <NumericGridControl id="display-cell-stretch-curve" label="Stretch curve" unit="" step={0.05}
+        <NumericGridControl id="display-cell-stretch-curve" label="Horizontal stretch curve" unit="" step={0.05}
           value={session.displayCellStretchCurve ?? 1}
           validate={(value) => isStretchCurve(value) ? null : 'Enter a number from 0.1 to 3 (1 is linear).'}
           onChange={(value) => onUpdate({ displayCellStretchCurve: value })} />
+        <NumericGridControl id="display-vertical-stretch" label="Vertical edge stretch" unit="%" value={session.displayVerticalStretch ?? 0}
+          validate={(value) => Number.isInteger(value) && value >= 0 && value <= 100 ? null : 'Enter a whole number from 0 to 100.'}
+          onChange={(value) => onUpdate({ displayVerticalStretch: value })} />
+        <NumericGridControl id="display-vertical-stretch-curve" label="Vertical stretch curve" unit="" step={0.05}
+          value={session.displayVerticalStretchCurve ?? 1}
+          validate={(value) => isStretchCurve(value) ? null : 'Enter a number from 0.1 to 3 (1 is linear).'}
+          onChange={(value) => onUpdate({ displayVerticalStretchCurve: value })} />
         <div className="object-property-control">
           <label htmlFor="display-object-style">Objects on display</label>
           <select
@@ -1450,11 +1463,6 @@ function GridProperties({
         <NumericGridControl id="display-outline-line-width" label="Outline line width" value={session.displayOutlineLineWidth ?? 3}
           validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
           onChange={(value) => onUpdate({ displayOutlineLineWidth: value })} />
-        <label className="display-label-toggle">
-          <input type="checkbox" checked={session.displayReach ?? true}
-            onChange={(event) => onUpdate({ displayReach: event.currentTarget.checked })} />
-          Show reach on display
-        </label>
         <NumericGridControl id="display-reach-line-width" label="Reach line width" value={session.displayReachLineWidth ?? 1}
           validate={(value) => Number.isInteger(value) && value >= 1 && value <= 10 ? null : 'Enter a whole number from 1 to 10.'}
           onChange={(value) => onUpdate({ displayReachLineWidth: value })} />
@@ -2377,10 +2385,12 @@ function EditorApp({ playersView }: { playersView: boolean }) {
           name: session.name, cellWidth: session.cellWidth, cellHeight: session.cellHeight, items: session.items,
           gridWidth: session.gridWidth, gridHeight: session.gridHeight, displayCellStretch: session.displayCellStretch,
           displayCellStretchCurve: session.displayCellStretchCurve,
+          displayVerticalStretch: session.displayVerticalStretch,
+          displayVerticalStretchCurve: session.displayVerticalStretchCurve,
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
           displayOutlineLineWidth: session.displayOutlineLineWidth,
-          displayReach: session.displayReach, displayReachLineWidth: session.displayReachLineWidth,
+          displayReachLineWidth: session.displayReachLineWidth,
           displayGridLabels: session.displayGridLabels,
           displaySelectedObject: session.displaySelectedObject,
         }),
@@ -2839,6 +2849,9 @@ function DisplayApp() {
         || ('displayCellStretch' in loaded && (typeof loaded.displayCellStretch !== 'number'
           || !Number.isInteger(loaded.displayCellStretch) || loaded.displayCellStretch < 0 || loaded.displayCellStretch > 100))
         || ('displayCellStretchCurve' in loaded && !isStretchCurve(loaded.displayCellStretchCurve))
+        || ('displayVerticalStretch' in loaded && (typeof loaded.displayVerticalStretch !== 'number'
+          || !Number.isInteger(loaded.displayVerticalStretch) || loaded.displayVerticalStretch < 0 || loaded.displayVerticalStretch > 100))
+        || ('displayVerticalStretchCurve' in loaded && !isStretchCurve(loaded.displayVerticalStretchCurve))
         || !('items' in loaded) || !Array.isArray(loaded.items)
         || ('displayObjectStyle' in loaded && !DISPLAY_OBJECT_STYLES.some((style) => style === loaded.displayObjectStyle))
         || ('displayAreaStyle' in loaded && !DISPLAY_AREA_STYLES.some((style) => style === loaded.displayAreaStyle))
@@ -2848,7 +2861,6 @@ function DisplayApp() {
           || !Number.isInteger(loaded.displayGridLineWidth) || loaded.displayGridLineWidth <= 0 || loaded.displayGridLineWidth > 10))
         || ('displayOutlineLineWidth' in loaded && (typeof loaded.displayOutlineLineWidth !== 'number'
           || !Number.isInteger(loaded.displayOutlineLineWidth) || loaded.displayOutlineLineWidth <= 0 || loaded.displayOutlineLineWidth > 10))
-        || ('displayReach' in loaded && typeof loaded.displayReach !== 'boolean')
         || ('displayReachLineWidth' in loaded && (typeof loaded.displayReachLineWidth !== 'number'
           || !Number.isInteger(loaded.displayReachLineWidth) || loaded.displayReachLineWidth <= 0 || loaded.displayReachLineWidth > 10))
         || ('displayGridLabels' in loaded && typeof loaded.displayGridLabels !== 'boolean')
@@ -2877,7 +2889,7 @@ function DisplayApp() {
   const objectOpacity = DISPLAY_FILL_OPACITY[objectStyle]
   const areaOpacity = DISPLAY_FILL_OPACITY[session?.displayAreaStyle ?? 'outline']
   const areas = session && grid && getAreaGeometry(session.items, grid, true, objectStyle !== 'fill', areaOpacity > 0)
-  const reachCells = session && grid && session.displayReach !== false ? getReachGeometry(session.items, grid, true) : {}
+  const reachCells = session && grid ? getReachGeometry(session.items, grid, true) : {}
   const selectedObject = session?.displaySelectedObject
     ? session.items.find((item): item is ObjectItem => item.type === 'object'
       && item.id === session.selectedObjectId && item.visible !== false && item.position !== null)

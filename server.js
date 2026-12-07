@@ -283,7 +283,9 @@ function isValidSessionState(value, previous) {
   const stretch = value?.displayCellStretch ?? 0
   const curve = isStretchCurve(value?.displayCellStretchCurve) ? value.displayCellStretchCurve : 1
   const columns = gridColumnCount(width, value?.cellWidth, stretch, curve)
-  const rows = Math.floor(height / value?.cellHeight)
+  const verticalStretch = value?.displayVerticalStretch ?? 0
+  const verticalCurve = isStretchCurve(value?.displayVerticalStretchCurve) ? value.displayVerticalStretchCurve : 1
+  const rows = gridColumnCount(height, value?.cellHeight, verticalStretch, verticalCurve)
   if (
     !value
     || typeof value.name !== 'string'
@@ -298,12 +300,18 @@ function isValidSessionState(value, previous) {
       || value.displayCellStretch < 0 || value.displayCellStretch > 100
     ))
     || (value.displayCellStretchCurve !== undefined && !isStretchCurve(value.displayCellStretchCurve))
+    || (value.displayVerticalStretch !== undefined && (
+      !Number.isInteger(value.displayVerticalStretch)
+      || value.displayVerticalStretch < 0 || value.displayVerticalStretch > 100
+    ))
+    || (value.displayVerticalStretchCurve !== undefined && !isStretchCurve(value.displayVerticalStretchCurve))
     || !Number.isSafeInteger(columns) || !Number.isSafeInteger(rows)
     || (value.displayObjectStyle !== undefined && !displayFillStyles.has(value.displayObjectStyle))
     || (value.displayAreaStyle !== undefined && !displayFillStyles.has(value.displayAreaStyle))
     || (value.displayGridStyle !== undefined && !displayGridStyles.has(value.displayGridStyle))
     || (value.displayGridLabels !== undefined && typeof value.displayGridLabels !== 'boolean')
     || (value.displaySelectedObject !== undefined && typeof value.displaySelectedObject !== 'boolean')
+    // Legacy setting: accepted for older sessions but no longer stored.
     || (value.displayReach !== undefined && typeof value.displayReach !== 'boolean')
     || (value.displayGridColor !== undefined && (typeof value.displayGridColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(value.displayGridColor)))
     || (value.displayGridLineWidth !== undefined && (
@@ -383,6 +391,8 @@ function sessionFields(state) {
     gridHeight: state.gridHeight,
     displayCellStretch: state.displayCellStretch,
     displayCellStretchCurve: state.displayCellStretchCurve,
+    displayVerticalStretch: state.displayVerticalStretch,
+    displayVerticalStretchCurve: state.displayVerticalStretchCurve,
     displayObjectStyle: state.displayObjectStyle,
     displayAreaStyle: state.displayAreaStyle,
     displayGridStyle: state.displayGridStyle,
@@ -391,7 +401,6 @@ function sessionFields(state) {
     displayGridColor: state.displayGridColor,
     displayGridLineWidth: state.displayGridLineWidth,
     displayOutlineLineWidth: state.displayOutlineLineWidth,
-    displayReach: state.displayReach,
     displayReachLineWidth: state.displayReachLineWidth,
     items: state.items,
   }

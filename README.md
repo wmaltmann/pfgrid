@@ -48,18 +48,20 @@ entirely in the visible grid. Existing positions are retained and clipped when
 the grid shrinks, and can be moved back or restored by enlarging it. In the
 editor, the preview scales and its grid lines remain white and 1px wide.
 
-The **Display only** section of Grid properties offers **Edge cell stretch**
+The **Display only** section of Grid properties offers **Horizontal edge stretch**
 (0 to 100%, 0 by default) to compensate for projectors that shrink cells toward
 the left and right edges. Display cell widths grow with distance from the
 horizontal center of the maximum width: the cell width setting applies at the
-center, and cells at the edges are that percentage wider. **Stretch curve**
+center, and cells at the edges are that percentage wider. **Horizontal stretch curve**
 (0.1 to 3, 1 by default) shapes how the stretch grows: 1 is linear, values below
 1 add stretch quickly near the center and level off toward the edges, and values
 above 1 keep the center nearly uniform and stretch mostly at the edges. A cell
 at distance d from the center is cell width × (1 + stretch × (d ÷ half the
-maximum width)^curve) wide. Rows are
-unaffected. Because outer cells are wider, fewer columns fit, and the column
-count in every view is reduced to match. The section also controls the display grid's
+maximum width)^curve) wide. **Vertical edge stretch** and **Vertical stretch
+curve** work the same way for cell heights from the vertical center of the
+maximum height, and are set independently of the horizontal values. Because
+outer cells are larger, fewer columns or rows fit, and the counts in every view
+are reduced to match. The section also controls the display grid's
 color, line width (1 to 10 whole pixels), and appearance:
 Full grid, outside Outline, Corners (the outside edges of the four corner
 cells), or Off. It also
@@ -77,12 +79,11 @@ remain fully opaque regardless of the setting or grid appearance. Area fills
 are beneath objects and grid lines and show through translucent objects. Overlapping areas share cells in equal
 vertical color bands. An emanation does not fill its own object's footprint;
 other overlapping effects can still cover it.
-**Show reach on display** controls Reach-area hatching on `/display`, independently
-of reach shown in the DM and Players previews. **Reach line width** sets its
-diagonal hatch width from 1 to 10 whole pixels (1px by default). These display
+**Reach line width** sets the diagonal hatch width of Reach areas on `/display`
+from 1 to 10 whole pixels (1px by default). These display
 settings are saved with the session. Older sessions default to a full white
-grid with 1px lines, filled objects, outline-only areas, and reach enabled on
-the display at 1px. Existing grid line widths above 10px are reduced to 10px.
+grid with 1px lines, filled objects, outline-only areas, and 1px reach hatching
+on the display. Existing grid line widths above 10px are reduced to 10px.
 **Show red X on selected object** adds a red X over the selected visible, placed
 object on the display. It is off by default and covers the object's footprint,
 including Burst objects; selecting Grid, hiding the object, or removing its
