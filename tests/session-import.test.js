@@ -59,7 +59,8 @@ test('import creates independent validated sessions without changing the display
   const exported = {
     ...displayBefore,
     name: 'Imported',
-    cellSize: 80,
+    cellWidth: 80,
+    cellHeight: 80,
     gridWidth: 80,
     gridHeight: 80,
     displayOutlineLineWidth: 7,
@@ -89,7 +90,9 @@ test('import creates independent validated sessions without changing the display
   assert.equal(response.status, 201)
   const imported = await response.json()
   assert.notEqual(imported.id, exported.id)
-  assert.equal(imported.cellSize, 80)
+  assert.equal(imported.cellWidth, 80)
+  assert.equal(imported.cellHeight, 80)
+  assert.equal(imported.cellSize, undefined)
   assert.equal(imported.displayOutlineLineWidth, 7)
   assert.equal(imported.displayReach, false)
   assert.equal(imported.displayReachLineWidth, 4)
@@ -112,6 +115,10 @@ test('import creates independent validated sessions without changing the display
   const second = await send(exported)
   assert.equal(second.status, 201)
   assert.notEqual((await second.json()).id, imported.id)
+  const legacy = await send({ ...exported, cellWidth: undefined, cellHeight: undefined, cellSize: 80 })
+  assert.equal(legacy.status, 201)
+  const legacyImported = await legacy.json()
+  assert.deepEqual([legacyImported.cellWidth, legacyImported.cellHeight, legacyImported.cellSize], [80, 80, undefined])
   for (const invalid of [
     null,
     {},
@@ -119,6 +126,9 @@ test('import creates independent validated sessions without changing the display
     { ...exported, displayOutlineLineWidth: 11 },
     { ...exported, displayReach: 'yes' },
     { ...exported, displayReachLineWidth: 11 },
+    { ...exported, displayCellStretch: 101 },
+    { ...exported, displayCellStretch: -1 },
+    { ...exported, cellWidth: 40, cellHeight: 71 },
     { ...exported, items: exported.items.map((item) => item.type === 'object' ? { ...item, player: 'yes' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'npc' ? { ...item, objectType: 'monster' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'object' ? { ...item, reach: 'yes' } : item) },
@@ -126,7 +136,7 @@ test('import creates independent validated sessions without changing the display
   ]) {
     assert.equal((await send(invalid)).status, 400)
   }
-  assert.equal((await (await fetch(`${base}/api/sessions`)).json()).length, 3)
+  assert.equal((await (await fetch(`${base}/api/sessions`)).json()).length, 4)
 
   const events = await fetch(`${base}/api/display-events`, { signal: AbortSignal.timeout(5000) })
   reader = events.body.getReader()
@@ -157,4 +167,24 @@ test('import creates independent validated sessions without changing the display
     const saved = JSON.parse(await readFile(join(directory, 'data', 'sessions.json'), 'utf8'))
     assert.equal(saved.sessions.find((session) => session.id === displayBefore.id).displayReach, displayReach)
   }
+
+  const stretched = {
+    ...displayBefore, cellWidth: 40, cellHeight: 30, gridWidth: 400, displayCellStretch: 50,
+  }
+  const place = (column) => fetch(`${base}/api/sessions/${displayBefore.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...stretched,
+      items: [...stretched.items, { id: 'placed', type: 'object', name: 'Placed', color: '#ff0000', position: { row: 0, column } }],
+    }),
+  })
+  // 400px at 40px cells fits 10 columns, but 50% edge stretch leaves room for only 8.
+  const placed = await place(7)
+  assert.equal(placed.status, 200)
+  const placedSession = await placed.json()
+  assert.equal(placedSession.cellWidth, 40)
+  assert.equal(placedSession.cellHeight, 30)
+  assert.equal(placedSession.displayCellStretch, 50)
+  assert.equal((await place(9)).status, 400)
 })

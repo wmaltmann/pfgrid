@@ -47,14 +47,14 @@ h3 { font-size: 12px; font-weight: 500; margin: 28px 0 14px; }
 .grid-corners::after {
   content: ''; position: absolute; inset: 0; pointer-events: none;
   background:
-    linear-gradient(var(--grid-color), var(--grid-color)) left top / var(--grid-corner-length) var(--grid-line-width) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) left top / var(--grid-line-width) var(--grid-corner-length) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) right top / var(--grid-corner-length) var(--grid-line-width) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) right top / var(--grid-line-width) var(--grid-corner-length) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) left bottom / var(--grid-corner-length) var(--grid-line-width) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) left bottom / var(--grid-line-width) var(--grid-corner-length) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) right bottom / var(--grid-corner-length) var(--grid-line-width) no-repeat,
-    linear-gradient(var(--grid-color), var(--grid-color)) right bottom / var(--grid-line-width) var(--grid-corner-length) no-repeat;
+    linear-gradient(var(--grid-color), var(--grid-color)) left top / var(--grid-corner-width) var(--grid-line-width) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) left top / var(--grid-line-width) var(--grid-corner-height) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) right top / var(--grid-corner-width) var(--grid-line-width) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) right top / var(--grid-line-width) var(--grid-corner-height) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) left bottom / var(--grid-corner-width) var(--grid-line-width) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) left bottom / var(--grid-line-width) var(--grid-corner-height) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) right bottom / var(--grid-corner-width) var(--grid-line-width) no-repeat,
+    linear-gradient(var(--grid-color), var(--grid-color)) right bottom / var(--grid-line-width) var(--grid-corner-height) no-repeat;
 }
 .dense-grid { display: block; }
 .dense-grid[role='button'] { cursor: pointer; }
@@ -64,7 +64,7 @@ h3 { font-size: 12px; font-weight: 500; margin: 28px 0 14px; }
 .not-visible-marker { position: absolute; z-index: 3; top: 50%; left: 50%; width: 60%; height: 60%; color: #000000; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transform: translate(-50%, -50%); pointer-events: none; }
 .area-edges { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .reach-lines { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.burst-marker { position: absolute; z-index: 2; width: 35%; aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.burst-marker { position: absolute; z-index: 2; width: 35%; height: 35%; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
 .grid-canvas td.unavailable-cell { position: relative; cursor: not-allowed; }
 .grid-canvas td.unavailable-cell::after { content: ''; position: absolute; inset: 0; background-image: repeating-linear-gradient(135deg, transparent 0 5px, #ffffff12 5px 7px); pointer-events: none; }
 .cell-size-control { display: flex; align-items: center; gap: 12px; font-size: 12px; color: #bfc2d0; }
@@ -170,6 +170,34 @@ dl { margin: 0; }
 .delete-object-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .delete-hold-progress { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; background: #f27b7b; transform: scaleX(0); transform-origin: left; animation: delete-hold 3s linear forwards; }
 @keyframes delete-hold { to { transform: scaleX(1); } }
+
+.controller-page { height: 100dvh; min-height: 320px; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.controller-page[aria-busy='true'] { pointer-events: none; opacity: .7; }
+.controller-page .item-list { flex-wrap: nowrap; gap: 10px; padding: 4px; overflow-x: auto; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
+.controller-page .item-button { min-height: 60px; gap: 10px; padding: 12px 20px; border-width: 2px; border-radius: 12px; font-size: 17px; font-weight: 500; }
+.controller-page .item-icon, .controller-page .item-icon svg { flex-basis: 22px; width: 22px; height: 22px; }
+.controller-page .item-icon svg { stroke-width: 1.8; }
+.controller-page .item-button:disabled { opacity: .35; }
+.controller-page .item-button[aria-pressed='true'] { border-color: #e4dcff; background: #6d5bd0; color: #fff; font-weight: 700; box-shadow: 0 0 0 3px rgba(183, 164, 252, .45); }
+.controller-pad { position: relative; flex: 1; min-height: 0; display: flex; align-items: stretch; gap: 12px; padding: 12px; }
+.controller-aoe { flex: 0 0 clamp(132px, 34%, 200px); display: flex; flex-direction: column; justify-content: center; gap: 12px; min-width: 0; }
+.controller-aoe-readout { display: flex; flex-direction: column; gap: 6px; padding: 14px 6px; border: 1px solid #323746; border-radius: 12px; background: #11151e; text-align: center; }
+.controller-aoe-label { color: #8d93a6; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.controller-aoe-type, .controller-aoe-distance { font-size: clamp(18px, 5vw, 28px); line-height: 1.2; }
+.controller-aoe-type { color: #d3c9ff; font-weight: 700; white-space: nowrap; }
+.controller-aoe-distance { color: #e9eaf2; font-weight: 600; }
+.controller-aoe-button { min-height: 88px; padding: 12px 8px; border: 2px solid #62548e; border-radius: 14px; background: #2a253d; color: #e4dcff; font-size: clamp(18px, 5vw, 24px); font-weight: 700; cursor: pointer; touch-action: manipulation; }
+.controller-aoe-button:active:not(:disabled) { background: #6d5bd0; color: #fff; }
+.controller-aoe-button:disabled { cursor: not-allowed; opacity: .4; }
+.controller-grid-area { flex: 1; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; }
+.controller-grid { --pad-size: min(100cqw, 100cqh); display: grid; grid-template: 'minus up plus' 1fr 'left show right' 1fr 'ccw down cw' 1fr / 1fr 1fr 1fr; gap: calc(var(--pad-size) * .04); width: var(--pad-size); height: var(--pad-size); }
+.controller-button { display: grid; place-items: center; border: 1px solid #323746; border-radius: 14px; background: #202430; color: #e9eaf2; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; }
+.controller-button svg { width: 55%; height: 55%; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.controller-visibility-button[aria-pressed='true'] { border-color: #62548e; background: #2a253d; color: #d3c9ff; }
+.controller-message { position: absolute; right: 12px; bottom: 6px; left: 12px; color: #a5a7b7; font-size: 13px; text-align: center; pointer-events: none; }
+.controller-button:hover:not(:disabled) { border-color: #8d7bd1; }
+.controller-button:active:not(:disabled) { background: #2a253d; color: #d3c9ff; }
+.controller-button:disabled { cursor: not-allowed; opacity: .4; }
 
 @media (max-width: 1100px) {
   .editor-layout { gap: 10px; }

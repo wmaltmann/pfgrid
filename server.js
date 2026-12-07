@@ -59,10 +59,25 @@ function createSession(name) {
   return {
     id: randomUUID(),
     name,
-    cellSize: 40,
+    cellWidth: 40,
+    cellHeight: 40,
     items: [{ id: 'grid', name: 'Grid', type: 'grid' }],
     updatedAt: new Date().toISOString(),
   }
+}
+
+// Converts the former single square cellSize into separate width and height.
+function normalizeCellSize(state) {
+  if (!state || typeof state !== 'object' || state.cellSize === undefined) return state
+  const { cellSize, ...rest } = state
+  return { ...rest, cellWidth: rest.cellWidth ?? cellSize, cellHeight: rest.cellHeight ?? cellSize }
+}
+
+// Must match gridColumnCount in src/main.tsx.
+function gridColumnCount(maxWidth, cellWidth, stretch) {
+  if (stretch === 0) return Math.floor(maxWidth / cellWidth)
+  const k = stretch / 100
+  return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
 }
 
 function normalizeItems(items) {
@@ -171,6 +186,12 @@ if (sessions.length === 0) {
   await persistSessions(sessions, displaySessionId)
 }
 
+if (sessions.some((session) => session.cellSize !== undefined)) {
+  sessions = sessions.map(normalizeCellSize)
+  await persistSessions(sessions, displaySessionId)
+  console.log('Converted existing cell sizes to separate cell widths and heights.')
+}
+
 if (sessions.some((session) => Number.isInteger(session.displayGridLineWidth) && session.displayGridLineWidth > 10 && session.displayGridLineWidth <= 100)) {
   sessions = sessions.map((session) => Number.isInteger(session.displayGridLineWidth) && session.displayGridLineWidth > 10 && session.displayGridLineWidth <= 100
     ? { ...session, displayGridLineWidth: 10 }
@@ -222,11 +243,17 @@ function launchPiDisplay() {
   })
 }
 
+function isValidCellDimension(value, previousValue) {
+  return Number.isInteger(value)
+    && ((value >= 10 && value <= 70) || (value === previousValue && (value === 8 || value === 80)))
+}
+
 function isValidSessionState(value, previous) {
   const width = value?.gridWidth ?? 1280
   const height = value?.gridHeight ?? 720
-  const columns = Math.floor(width / value?.cellSize)
-  const rows = Math.floor(height / value?.cellSize)
+  const stretch = value?.displayCellStretch ?? 0
+  const columns = gridColumnCount(width, value?.cellWidth, stretch)
+  const rows = Math.floor(height / value?.cellHeight)
   if (
     !value
     || typeof value.name !== 'string'
@@ -234,9 +261,12 @@ function isValidSessionState(value, previous) {
     || value.name.length > 80
     || (value.gridWidth !== undefined && (!Number.isInteger(value.gridWidth) || value.gridWidth < 1 || value.gridWidth > 8192))
     || (value.gridHeight !== undefined && (!Number.isInteger(value.gridHeight) || value.gridHeight < 1 || value.gridHeight > 8192))
-    || !Number.isInteger(value.cellSize)
-    || ((value.cellSize < 10 || value.cellSize > 70)
-      && !(value.cellSize === previous?.cellSize && (value.cellSize === 8 || value.cellSize === 80)))
+    || !isValidCellDimension(value.cellWidth, previous?.cellWidth)
+    || !isValidCellDimension(value.cellHeight, previous?.cellHeight)
+    || (value.displayCellStretch !== undefined && (
+      !Number.isInteger(value.displayCellStretch)
+      || value.displayCellStretch < 0 || value.displayCellStretch > 100
+    ))
     || !Number.isSafeInteger(columns) || !Number.isSafeInteger(rows)
     || (value.displayObjectStyle !== undefined && !displayFillStyles.has(value.displayObjectStyle))
     || (value.displayAreaStyle !== undefined && !displayFillStyles.has(value.displayAreaStyle))
@@ -328,9 +358,11 @@ function isValidSessionState(value, previous) {
 function sessionFields(state) {
   return {
     name: state.name.trim(),
-    cellSize: state.cellSize,
+    cellWidth: state.cellWidth,
+    cellHeight: state.cellHeight,
     gridWidth: state.gridWidth,
     gridHeight: state.gridHeight,
+    displayCellStretch: state.displayCellStretch,
     displayObjectStyle: state.displayObjectStyle,
     displayAreaStyle: state.displayAreaStyle,
     displayGridStyle: state.displayGridStyle,
@@ -431,7 +463,7 @@ async function handleApiRequest(request, response, url) {
       sendJson(response, 405, { error: 'Method not allowed' })
       return
     }
-    const state = await readJsonBody(request)
+    const state = normalizeCellSize(await readJsonBody(request))
     if (state && Array.isArray(state.items)) state.items = normalizeItems(state.items)
     if (!isValidSessionState(state, state)) throw httpError(400, 'Session data is invalid')
     const session = await updateSessions((currentSessions) => {
@@ -479,14 +511,14 @@ async function handleApiRequest(request, response, url) {
   }
 
   if (request.method === 'PUT') {
-    const state = await readJsonBody(request)
+    const state = normalizeCellSize(await readJsonBody(request))
     if (state && Array.isArray(state.items)) state.items = normalizeItems(state.items)
     const session = await updateSessions((currentSessions) => {
       const sessionIndex = currentSessions.findIndex((entry) => entry.id === sessionId)
       if (sessionIndex === -1) throw httpError(404, 'Session not found')
       const current = currentSessions[sessionIndex]
       const merged = state && {
-        ...current, ...state, name: state.name, cellSize: state.cellSize, items: state.items,
+        ...current, ...state, name: state.name, cellWidth: state.cellWidth, cellHeight: state.cellHeight, items: state.items,
       }
       if (!isValidSessionState(merged, current)) throw httpError(400, 'Session data is invalid')
       const updated = {

@@ -4,6 +4,7 @@ import './styles.css'
 
 const isDisplay = window.location.pathname === '/display'
 const isDm = window.location.pathname === '/dm'
+const isController = window.location.pathname === '/controller'
 const CANVAS_WIDTH = 1280
 const CANVAS_HEIGHT = 720
 const ACTIVE_SESSION_KEY = 'pfgrid.activeSessionId'
@@ -84,7 +85,14 @@ function randomObjectId() {
 
 type CellEdges = Partial<Record<typeof EDGE_DIRECTIONS[number][0], string[]>>
 type BurstMarker = { x: number, y: number, colors: string[] }
-type GridDimensions = { width: number, height: number, cellSize: number }
+type GridDimensions = {
+  width: number
+  height: number
+  columns: number
+  rows: number
+  columnEdges: number[]
+  rowEdges: number[]
+}
 type DisplayGridStyle = typeof DISPLAY_GRID_STYLES[number]
 type DisplayAreaStyle = typeof DISPLAY_AREA_STYLES[number]
 const DISPLAY_FILL_OPACITY: Record<DisplayAreaStyle, number> = { fill: 1, '75': 0.75, '50': 0.5, '25': 0.25, outline: 0 }
@@ -101,13 +109,54 @@ function transparentColor(color: string, opacity: number) {
   return `rgba(${channels.join(', ')}, ${opacity})`
 }
 
-function gridCounts({ width, height, cellSize }: GridDimensions) {
-  return { columns: Math.floor(width / cellSize), rows: Math.floor(height / cellSize) }
+function gridCounts(grid: GridDimensions) {
+  return { columns: grid.columns, rows: grid.rows }
+}
+
+function cellBox(grid: GridDimensions, column: number, row: number, columnSpan = 1, rowSpan = 1) {
+  if (column < 0 || row < 0 || column + columnSpan > grid.columns || row + rowSpan > grid.rows) return null
+  const x = grid.columnEdges[column]
+  const y = grid.rowEdges[row]
+  return { x, y, w: grid.columnEdges[column + columnSpan] - x, h: grid.rowEdges[row + rowSpan] - y }
+}
+
+function edgeIndex(edges: number[], value: number) {
+  let low = 0
+  let high = edges.length - 2
+  if (high < 0 || value < edges[0] || value >= edges[edges.length - 1]) return -1
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (edges[middle] <= value) low = middle
+    else high = middle - 1
+  }
+  return low
+}
+
+function uniformEdges(count: number, size: number) {
+  return Array.from({ length: count + 1 }, (_, index) => index * size)
+}
+
+// Cells widen linearly with distance from the display's horizontal center, reaching
+// (100 + stretch)% of the center width at the maximum width's left and right edges.
+// Must match gridColumnCount in server.js.
+function gridColumnCount(maxWidth: number, cellWidth: number, stretch: number) {
+  if (stretch === 0) return Math.floor(maxWidth / cellWidth)
+  const k = stretch / 100
+  return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
+}
+
+function stretchedColumnEdges(maxWidth: number, cellWidth: number, stretch: number, columns: number) {
+  if (stretch === 0) return uniformEdges(columns, cellWidth)
+  const k = stretch / 100
+  const half = maxWidth / 2
+  const offset = (cells: number) => Math.sign(cells) * half / k * Math.expm1(Math.abs(cells) * cellWidth * k / half)
+  const center = offset(columns / 2)
+  return Array.from({ length: columns + 1 }, (_, index) => Math.round(center + offset(index - columns / 2)))
 }
 
 function gridCoordinateLabels(grid: GridDimensions, context: CanvasRenderingContext2D) {
   const { columns, rows } = gridCounts(grid)
-  const maxSize = grid.cellSize - 4
+  const maxSize = grid.rowEdges[1] - grid.rowEdges[0] - 4
   context.font = `${maxSize}px Arial, sans-serif`
   const labels = [
     { text: 'A1', column: 0, row: 0 },
@@ -115,23 +164,40 @@ function gridCoordinateLabels(grid: GridDimensions, context: CanvasRenderingCont
     ...Array.from({ length: rows - 1 }, (_, index) => ({ text: rowLabel(index + 1), column: 0, row: index + 1 })),
   ]
   const fontSize = labels.reduce((size, label) => {
-    const availableWidth = grid.cellSize - (label.text === 'A1' ? 4 : 2)
+    const cellWidth = grid.columnEdges[label.column + 1] - grid.columnEdges[label.column]
+    const availableWidth = cellWidth - (label.text === 'A1' ? 4 : 2)
     return Math.min(size, maxSize * availableWidth / context.measureText(label.text).width)
   }, maxSize)
-  return labels.map((label) => ({ ...label, fontSize }))
+  return labels.map((label) => ({
+    ...label,
+    fontSize,
+    x: (grid.columnEdges[label.column] + grid.columnEdges[label.column + 1]) / 2,
+    y: (grid.rowEdges[label.row] + grid.rowEdges[label.row + 1]) / 2,
+  }))
 }
 
-function sessionGrid(session: EditorSession): GridDimensions {
-  const { cellSize } = session
-  return {
-    width: Math.floor((session.gridWidth ?? CANVAS_WIDTH) / cellSize) * cellSize,
-    height: Math.floor((session.gridHeight ?? CANVAS_HEIGHT) / cellSize) * cellSize,
-    cellSize,
-  }
+function displayGrid(session: EditorSession): GridDimensions {
+  const { cellWidth, cellHeight } = session
+  const maxWidth = session.gridWidth ?? CANVAS_WIDTH
+  const stretch = session.displayCellStretch ?? 0
+  const columns = gridColumnCount(maxWidth, cellWidth, stretch)
+  const rows = Math.floor((session.gridHeight ?? CANVAS_HEIGHT) / cellHeight)
+  const columnEdges = stretchedColumnEdges(maxWidth, cellWidth, stretch, columns)
+  const rowEdges = uniformEdges(rows, cellHeight)
+  return { columns, rows, columnEdges, rowEdges, width: columnEdges[columns], height: rowEdges[rows] }
 }
 
-function gridTracks(extent: number, cellSize: number) {
-  return `repeat(${Math.floor(extent / cellSize)}, minmax(0, 1fr))`
+// Editor previews use the display's cell counts with square cells.
+function previewGrid(session: EditorSession): GridDimensions {
+  const { columns, rows } = displayGrid(session)
+  const size = Math.min(session.cellWidth, session.cellHeight)
+  return { columns, rows, columnEdges: uniformEdges(columns, size), rowEdges: uniformEdges(rows, size), width: columns * size, height: rows * size }
+}
+
+function gridTracks(edges: number[]) {
+  const sizes = edges.slice(1).map((edge, index) => edge - edges[index])
+  if (sizes.every((size) => size === sizes[0])) return `repeat(${sizes.length}, minmax(0, 1fr))`
+  return sizes.map((size) => `minmax(0, ${size}fr)`).join(' ')
 }
 
 function objectIdFromLocation() {
@@ -208,7 +274,8 @@ function Navigation({
       <nav aria-label="Main navigation">
         <a href="/display" target="_blank" rel="noopener noreferrer" aria-current={isDisplay ? 'page' : undefined} onClick={onDisplay}>Display</a>
         <a href="/dm" aria-current={!isPlayersView ? 'page' : undefined} onClick={onViewNavigate}>DM</a>
-        <a href="/" aria-current={isPlayersView ? 'page' : undefined} onClick={onViewNavigate}>Players</a>
+        <a href="/" aria-current={isPlayersView && !isController ? 'page' : undefined} onClick={onViewNavigate}>Players</a>
+        <a href="/controller" aria-current={isController ? 'page' : undefined} onClick={onViewNavigate}>Controller</a>
       </nav>
       <div className="session-controls">
         <label className="visually-hidden" htmlFor="session-select">Session</label>
@@ -294,7 +361,7 @@ function GridCanvas({
   placementSize?: number
   selectedPosition?: GridPosition | null
 }) {
-  const { width, height, cellSize } = grid
+  const { width, height } = grid
   const { columns, rows } = gridCounts(grid)
   const appearance = fixed ? gridStyle : 'full'
   if (columns === 0 || rows === 0) return null
@@ -316,22 +383,21 @@ function GridCanvas({
   return (
     <table
       className={`grid-canvas grid-${appearance}${fixed ? ' display-table' : ''}`}
-      aria-label={`${columns} columns by ${rows} rows of square cells, ${cellSize} pixels per cell at original size`}
+      aria-label={`${columns} columns by ${rows} rows of cells`}
       style={{
-        gridTemplateColumns: gridTracks(width, cellSize),
-        gridTemplateRows: gridTracks(height, cellSize),
+        gridTemplateColumns: gridTracks(grid.columnEdges),
+        gridTemplateRows: gridTracks(grid.rowEdges),
         ...(fixed ? { width, height } : {}),
         '--grid-color': fixed ? gridColor : '#ffffff',
         '--grid-line-width': `${fixed ? gridLineWidth : 1}px`,
-        '--grid-corner-length': `${cellSize}px`,
+        '--grid-corner-width': `${grid.columnEdges[1]}px`,
+        '--grid-corner-height': `${grid.rowEdges[1]}px`,
       } as CSSProperties}
     >
       {showLabels && (
         <caption className="display-grid-labels" aria-hidden="true">
-          {labels.map(({ text, column, row, fontSize }) => (
-            <span key={`${row}-${column}`} style={{
-              left: (column + 0.5) * cellSize, top: (row + 0.5) * cellSize, fontSize,
-            }}>{text}</span>
+          {labels.map(({ text, column, row, fontSize, x, y }) => (
+            <span key={`${row}-${column}`} style={{ left: x, top: y, fontSize }}>{text}</span>
           ))}
         </caption>
       )}
@@ -347,7 +413,7 @@ function GridCanvas({
               const reaches = reachCells[cellPosition]
               const markers = burstMarkers[cellPosition]
               const isNotVisible = notVisibleCellSet.has(cellPosition)
-              const canPlace = (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
+              const canPlace = column + placementSize <= columns && row + placementSize <= rows
               return (
                 <td
                   key={column}
@@ -451,10 +517,10 @@ function DenseGridCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [cursor, setCursor] = useState({ column: 0, row: 0 })
   const [focused, setFocused] = useState(false)
-  const { width, height, cellSize } = grid
+  const { width, height, columnEdges, rowEdges } = grid
   const { columns, rows } = gridCounts(grid)
   const canPlace = (column: number, row: number) => (
-    column >= 0 && row >= 0 && (column + placementSize) * cellSize <= width && (row + placementSize) * cellSize <= height
+    column >= 0 && row >= 0 && column + placementSize <= columns && row + placementSize <= rows
   )
 
   useEffect(() => {
@@ -466,6 +532,14 @@ function DenseGridCanvas({
     if (!canvas) return
     const context = canvas.getContext('2d')
     if (!context) throw new Error('Unable to render grid canvas')
+    const keyBox = (key: string) => {
+      const [row, column] = key.split('-').map(Number)
+      return cellBox(grid, column, row)
+    }
+    const minCellSize = Math.min(
+      ...columnEdges.slice(1).map((edge, index) => edge - columnEdges[index]),
+      ...rowEdges.slice(1).map((edge, index) => edge - rowEdges[index]),
+    )
     const draw = () => {
       const displayedWidth = canvas.getBoundingClientRect().width
       if (displayedWidth <= 0) return
@@ -473,34 +547,26 @@ function DenseGridCanvas({
       context.clearRect(0, 0, width, height)
       context.fillStyle = '#11141c'
       context.fillRect(0, 0, width, height)
+      const fillBands = (cells: Record<string, string[]>) => {
+        for (const [key, colors] of Object.entries(cells)) {
+          const box = keyBox(key)
+          if (!box) continue
+          colors.forEach((color, index) => {
+            context.fillStyle = color
+            context.fillRect(box.x + index * box.w / colors.length, box.y, box.w / colors.length, box.h)
+          })
+        }
+      }
       context.globalAlpha = areaOpacity
-      for (const [key, colors] of Object.entries(areaColors)) {
-        const [row, column] = key.split('-').map(Number)
-        const cellWidth = Math.min(cellSize, width - column * cellSize)
-        const cellHeight = Math.min(cellSize, height - row * cellSize)
-        colors.forEach((color, index) => {
-          context.fillStyle = color
-          context.fillRect(column * cellSize + index * cellWidth / colors.length, row * cellSize, cellWidth / colors.length, cellHeight)
-        })
-      }
+      fillBands(areaColors)
       context.globalAlpha = objectOpacity
-      for (const [key, colors] of Object.entries(cellColors)) {
-        const [row, column] = key.split('-').map(Number)
-        const cellWidth = Math.min(cellSize, width - column * cellSize)
-        const cellHeight = Math.min(cellSize, height - row * cellSize)
-        colors.forEach((color, index) => {
-          context.fillStyle = color
-          context.fillRect(column * cellSize + index * cellWidth / colors.length, row * cellSize, cellWidth / colors.length, cellHeight)
-        })
-      }
+      fillBands(cellColors)
       context.globalAlpha = 1
       context.lineWidth = reachLineWidth * (fixed ? 1 : scale)
       for (const [key, colors] of Object.entries(reachCells)) {
-        const [row, column] = key.split('-').map(Number)
-        const x = column * cellSize
-        const y = row * cellSize
-        const cellWidth = Math.min(cellSize, width - x)
-        const cellHeight = Math.min(cellSize, height - y)
+        const box = keyBox(key)
+        if (!box) continue
+        const { x, y, w: cellWidth, h: cellHeight } = box
         colors.forEach((color, index) => {
           context.save()
           context.beginPath()
@@ -521,34 +587,36 @@ function DenseGridCanvas({
       context.fillStyle = gridColor
       context.lineWidth = lineWidth
       if (gridStyle === 'full') {
-        if (lineWidth >= cellSize) {
+        if (lineWidth >= minCellSize) {
           context.fillRect(0, 0, width, height)
         } else {
           context.beginPath()
-          for (let x = cellSize; x < width; x += cellSize) { context.moveTo(x, 0); context.lineTo(x, height) }
-          for (let y = cellSize; y < height; y += cellSize) { context.moveTo(0, y); context.lineTo(width, y) }
+          for (const x of columnEdges.slice(1, -1)) { context.moveTo(x, 0); context.lineTo(x, height) }
+          for (const y of rowEdges.slice(1, -1)) { context.moveTo(0, y); context.lineTo(width, y) }
           context.stroke()
         }
       } else if (gridStyle === 'corners') {
-        for (const x of [0, width - cellSize]) {
-          context.fillRect(x, 0, cellSize, lineWidth)
-          context.fillRect(x, height - lineWidth, cellSize, lineWidth)
-        }
-        for (const y of [0, height - cellSize]) {
-          context.fillRect(0, y, lineWidth, cellSize)
-          context.fillRect(width - lineWidth, y, lineWidth, cellSize)
-        }
+        const cornerWidths = [columnEdges[1], width - columnEdges[columns - 1]]
+        const cornerHeights = [rowEdges[1], height - rowEdges[rows - 1]]
+        cornerWidths.forEach((cornerWidth, index) => {
+          const x = index === 0 ? 0 : width - cornerWidth
+          context.fillRect(x, 0, cornerWidth, lineWidth)
+          context.fillRect(x, height - lineWidth, cornerWidth, lineWidth)
+        })
+        cornerHeights.forEach((cornerHeight, index) => {
+          const y = index === 0 ? 0 : height - cornerHeight
+          context.fillRect(0, y, lineWidth, cornerHeight)
+          context.fillRect(width - lineWidth, y, lineWidth, cornerHeight)
+        })
       }
       if (gridStyle === 'full' || gridStyle === 'outline') {
         context.strokeRect(lineWidth / 2, lineWidth / 2, Math.max(0, width - lineWidth), Math.max(0, height - lineWidth))
       }
       context.lineWidth = fixed ? outlineLineWidth : 3 * scale
       for (const [key, edges] of Object.entries(cellEdges)) {
-        const [row, column] = key.split('-').map(Number)
-        const x = column * cellSize
-        const y = row * cellSize
-        const w = Math.min(cellSize, width - x)
-        const h = Math.min(cellSize, height - y)
+        const box = keyBox(key)
+        if (!box) continue
+        const { x, y, w, h } = box
         for (const [side] of EDGE_DIRECTIONS) {
           const colors = edges[side] ?? []
           colors.forEach((color, index) => {
@@ -564,20 +632,20 @@ function DenseGridCanvas({
         }
       }
       for (const [key, markers] of Object.entries(burstMarkers)) {
-        const [row, column] = key.split('-').map(Number)
-        const w = Math.min(cellSize, width - column * cellSize)
-        const h = Math.min(cellSize, height - row * cellSize)
+        const box = keyBox(key)
+        if (!box) continue
         for (const marker of markers) {
-          const x = column * cellSize + w * marker.x / 100
-          const y = row * cellSize + h * marker.y / 100
-          const radius = w * 0.175
+          const x = box.x + box.w * marker.x / 100
+          const y = box.y + box.h * marker.y / 100
+          const radiusX = box.w * 0.175
+          const radiusY = box.h * 0.175
           context.save()
           context.beginPath()
-          context.arc(x, y, radius, 0, 2 * Math.PI)
+          context.ellipse(x, y, radiusX, radiusY, 0, 0, 2 * Math.PI)
           context.clip()
           marker.colors.forEach((color, index) => {
             context.fillStyle = color
-            context.fillRect(x - radius + 2 * radius * index / marker.colors.length, y - radius, 2 * radius / marker.colors.length, 2 * radius)
+            context.fillRect(x - radiusX + 2 * radiusX * index / marker.colors.length, y - radiusY, 2 * radiusX / marker.colors.length, 2 * radiusY)
           })
           context.restore()
         }
@@ -587,16 +655,18 @@ function DenseGridCanvas({
       context.lineCap = 'round'
       context.lineJoin = 'round'
       for (const key of notVisibleCells) {
-        const [row, column] = key.split('-').map(Number)
-        const centerX = (column + 0.5) * cellSize
-        const centerY = (row + 0.5) * cellSize
-        const halfSize = cellSize * 0.3
+        const box = keyBox(key)
+        if (!box) continue
+        const centerX = box.x + box.w / 2
+        const centerY = box.y + box.h / 2
+        const halfWidth = box.w * 0.3
+        const halfHeight = box.h * 0.3
         context.beginPath()
-        context.moveTo(centerX - halfSize, centerY)
-        context.quadraticCurveTo(centerX, centerY - halfSize, centerX + halfSize, centerY)
-        context.quadraticCurveTo(centerX, centerY + halfSize, centerX - halfSize, centerY)
-        context.moveTo(centerX - halfSize, centerY - halfSize)
-        context.lineTo(centerX + halfSize, centerY + halfSize)
+        context.moveTo(centerX - halfWidth, centerY)
+        context.quadraticCurveTo(centerX, centerY - halfHeight, centerX + halfWidth, centerY)
+        context.quadraticCurveTo(centerX, centerY + halfHeight, centerX - halfWidth, centerY)
+        context.moveTo(centerX - halfWidth, centerY - halfHeight)
+        context.lineTo(centerX + halfWidth, centerY + halfHeight)
         context.stroke()
       }
       if (showLabels) {
@@ -607,25 +677,25 @@ function DenseGridCanvas({
         context.fillStyle = '#ffffff'
         context.textAlign = 'center'
         context.textBaseline = 'middle'
-        for (const { text, column, row, fontSize } of labels) {
+        for (const { text, fontSize, x, y } of labels) {
           context.font = `${fontSize}px Arial, sans-serif`
-          const x = (column + 0.5) * cellSize
-          const y = (row + 0.5) * cellSize
           context.strokeText(text, x, y)
           context.fillText(text, x, y)
         }
       }
-      if (focused && onCellClick && canPlace(cursor.column, cursor.row)) {
+      const cursorBox = focused && onCellClick && canPlace(cursor.column, cursor.row)
+        ? cellBox(grid, cursor.column, cursor.row, placementSize, placementSize) : null
+      if (cursorBox) {
         context.strokeStyle = '#a99aff'
         context.lineWidth = 2 * scale
-        context.strokeRect(cursor.column * cellSize, cursor.row * cellSize, placementSize * cellSize, placementSize * cellSize)
+        context.strokeRect(cursorBox.x, cursorBox.y, cursorBox.w, cursorBox.h)
       }
     }
     draw()
     const observer = new ResizeObserver(draw)
     observer.observe(canvas)
     return () => observer.disconnect()
-  }, [width, height, cellSize, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, reachCells, reachLineWidth, burstMarkers, notVisibleCells, cursor, focused, onCellClick, placementSize])
+  }, [grid, width, height, columnEdges, rowEdges, columns, rows, fixed, gridStyle, gridColor, gridLineWidth, outlineLineWidth, showLabels, cellColors, objectOpacity, areaColors, areaOpacity, cellEdges, reachCells, reachLineWidth, burstMarkers, notVisibleCells, cursor, focused, onCellClick, placementSize])
 
   return (
     <canvas
@@ -634,15 +704,15 @@ function DenseGridCanvas({
       width={width}
       height={height}
       style={fixed ? { width, height } : undefined}
-      aria-label={onCellClick ? `Grid, cell ${cellLabel(cursor.column, cursor.row)}. ${selectedPosition ? 'Use arrow keys to move the object.' : 'Use arrow keys to select a cell and Enter to place the object.'}` : `${columns} columns by ${rows} rows of square cells`}
+      aria-label={onCellClick ? `Grid, cell ${cellLabel(cursor.column, cursor.row)}. ${selectedPosition ? 'Use arrow keys to move the object.' : 'Use arrow keys to select a cell and Enter to place the object.'}` : `${columns} columns by ${rows} rows of cells`}
       role={onCellClick ? 'button' : 'img'}
       tabIndex={onCellClick ? 0 : undefined}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       onClick={onCellClick ? (event) => {
         const rect = event.currentTarget.getBoundingClientRect()
-        const column = Math.floor((event.clientX - rect.left) / rect.width * width / cellSize)
-        const row = Math.floor((event.clientY - rect.top) / rect.height * height / cellSize)
+        const column = edgeIndex(columnEdges, (event.clientX - rect.left) / rect.width * width)
+        const row = edgeIndex(rowEdges, (event.clientY - rect.top) / rect.height * height)
         if (canPlace(column, row)) { setCursor({ column, row }); onCellClick(column, row) }
       } : undefined}
       onKeyDown={onCellClick ? (event) => {
@@ -780,6 +850,23 @@ function getLineCells(item: ObjectItem, grid: GridDimensions, position: GridPosi
 
 type EditorItem = GridItem | ObjectItem
 
+function isPlayerMovable(item: EditorItem): item is ObjectItem {
+  return item.type === 'object' && item.objectType !== 'npc'
+}
+
+// Objects already past the far edge may still move back toward the grid.
+function stepPosition(item: ObjectItem, dx: number, dy: number, columns: number, rows: number) {
+  if (!item.position) return null
+  const { column, row } = item.position
+  const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
+  const nextColumn = column + dx
+  const nextRow = row + dy
+  if (nextColumn < 0 || nextRow < 0
+    || (dx !== 0 && nextColumn + size > columns && nextColumn >= column)
+    || (dy !== 0 && nextRow + size > rows && nextRow >= row)) return null
+  return { column: nextColumn, row: nextRow }
+}
+
 type SessionSummary = {
   id: string
   name: string
@@ -787,12 +874,14 @@ type SessionSummary = {
 }
 
 type EditorSession = SessionSummary & {
-  cellSize: number
+  cellWidth: number
+  cellHeight: number
   items: EditorItem[]
   displayObjectStyle?: DisplayObjectStyle
   displayAreaStyle?: DisplayAreaStyle
   gridWidth?: number
   gridHeight?: number
+  displayCellStretch?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
@@ -805,12 +894,14 @@ type EditorSession = SessionSummary & {
 
 type SessionChanges = {
   name?: string
-  cellSize?: number
+  cellWidth?: number
+  cellHeight?: number
   items?: EditorItem[]
   displayObjectStyle?: DisplayObjectStyle
   displayAreaStyle?: DisplayAreaStyle
   gridWidth?: number
   gridHeight?: number
+  displayCellStretch?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
@@ -894,7 +985,7 @@ function getBurstMarkers(items: EditorItem[], grid: GridDimensions, displayOnly 
     const corner = item.burstCorner ?? 'top-left'
     const column = item.position.column + (corner.endsWith('right') ? size : 0)
     const row = item.position.row + (corner.startsWith('bottom') ? size : 0)
-    if (column * grid.cellSize > grid.width || row * grid.cellSize > grid.height) continue
+    if (column > columns || row > rows) continue
     const cellColumn = Math.min(column, columns - 1)
     const cellRow = Math.min(row, rows - 1)
     const key = `${cellRow}-${cellColumn}`
@@ -1050,12 +1141,13 @@ function cellLabel(column: number, row: number) {
   return `${column + 1}${rowLabel(row)}`
 }
 
-function NumericGridControl({ id, label, value, validate, onChange }: {
+function NumericGridControl({ id, label, value, validate, onChange, unit = 'px' }: {
   id: string
   label: string
   value: number
   validate: (value: number) => string | null
   onChange: (value: number) => void
+  unit?: string
 }) {
   const [draft, setDraft] = useState(String(value))
   const [error, setError] = useState<string | null>(null)
@@ -1069,7 +1161,7 @@ function NumericGridControl({ id, label, value, validate, onChange }: {
   }
   return (
     <div className="object-property-control">
-      <label htmlFor={id}>{label} (px)</label>
+      <label htmlFor={id}>{label} ({unit})</label>
       <input id={id} type="number" step={1} value={draft} aria-invalid={Boolean(error)}
         aria-describedby={error ? `${id}-error` : undefined}
         onChange={(event) => setDraft(event.currentTarget.value)}
@@ -1217,19 +1309,11 @@ function GridProperties({
   onSessionRename: (name: string) => void
   onUpdate: (changes: SessionChanges) => void
 }) {
-  const validateGrid = (next: GridDimensions) => {
-    if (!Number.isInteger(next.width) || next.width < 1 || next.width > MAX_GRID_DIMENSION
-      || !Number.isInteger(next.height) || next.height < 1 || next.height > MAX_GRID_DIMENSION) {
-      return `Enter a whole number from 1 to ${MAX_GRID_DIMENSION}.`
-    }
-    return null
-  }
+  const validateDimension = (value: number) => Number.isInteger(value) && value >= 1 && value <= MAX_GRID_DIMENSION
+    ? null : `Enter a whole number from 1 to ${MAX_GRID_DIMENSION}.`
+  const validateCellSize = (value: number) => Number.isInteger(value) && value >= 10 && value <= 70
+    ? null : 'Enter a whole number from 10 to 70.'
   const { columns, rows } = gridCounts(grid)
-  const maximumGrid = {
-    width: session.gridWidth ?? CANVAS_WIDTH,
-    height: session.gridHeight ?? CANVAS_HEIGHT,
-    cellSize: grid.cellSize,
-  }
   return (
     <>
       <dl className="property-list session-properties">
@@ -1246,19 +1330,22 @@ function GridProperties({
         </div>
       </dl>
       <div className="grid-settings">
-        <NumericGridControl id="grid-width" label="Maximum width" value={maximumGrid.width}
-          validate={(value) => validateGrid({ ...maximumGrid, width: value })} onChange={(value) => onUpdate({ gridWidth: value })} />
-        <NumericGridControl id="grid-height" label="Maximum height" value={maximumGrid.height}
-          validate={(value) => validateGrid({ ...maximumGrid, height: value })} onChange={(value) => onUpdate({ gridHeight: value })} />
-        <NumericGridControl id="cell-size" label="Cell size" value={grid.cellSize}
-          validate={(value) => Number.isInteger(value) && value >= 10 && value <= 70
-            ? validateGrid({ ...maximumGrid, cellSize: value }) : 'Enter a whole number from 10 to 70.'}
-          onChange={(value) => onUpdate({ cellSize: value })} />
-        <p className="panel-description">{columns} columns × {rows} rows · {grid.width} × {grid.height} px
+        <NumericGridControl id="grid-width" label="Maximum width" value={session.gridWidth ?? CANVAS_WIDTH}
+          validate={validateDimension} onChange={(value) => onUpdate({ gridWidth: value })} />
+        <NumericGridControl id="grid-height" label="Maximum height" value={session.gridHeight ?? CANVAS_HEIGHT}
+          validate={validateDimension} onChange={(value) => onUpdate({ gridHeight: value })} />
+        <NumericGridControl id="cell-width" label="Cell width" value={session.cellWidth}
+          validate={validateCellSize} onChange={(value) => onUpdate({ cellWidth: value })} />
+        <NumericGridControl id="cell-height" label="Cell height" value={session.cellHeight}
+          validate={validateCellSize} onChange={(value) => onUpdate({ cellHeight: value })} />
+        <p className="panel-description">{columns} columns × {rows} rows · {grid.width} × {grid.height} px on display
           {(columns === 0 || rows === 0) && ' · No complete cells fit in the maximum dimensions.'}</p>
       </div>
       <fieldset className="display-settings">
         <legend>Display only</legend>
+        <NumericGridControl id="display-cell-stretch" label="Edge cell stretch" unit="%" value={session.displayCellStretch ?? 0}
+          validate={(value) => Number.isInteger(value) && value >= 0 && value <= 100 ? null : 'Enter a whole number from 0 to 100.'}
+          onChange={(value) => onUpdate({ displayCellStretch: value })} />
         <div className="object-property-control">
           <label htmlFor="display-object-style">Objects on display</label>
           <select
@@ -1501,7 +1588,7 @@ function ObjectProperties({
   const colorButtonRef = useRef<HTMLButtonElement>(null)
   const lineTemplates = useMemo(
     () => item.areaEffect === 'Line' ? getLineTemplates(item.distance ?? 5, grid) : [],
-    [item.areaEffect, item.distance, grid.cellSize, grid.width, grid.height],
+    [item.areaEffect, item.distance, grid.columns, grid.rows],
   )
 
   const rotate = (step: number) => onPropertiesChange(item.id, rotationChanges(item, grid, step))
@@ -1751,11 +1838,12 @@ function EditorPage({
   onSetDisplaySession: () => void
   onLaunchPiDisplay: () => void
 }) {
-  const { cellSize, items } = session
-  const grid = sessionGrid(session)
+  const { items } = session
+  const grid = previewGrid(session)
+  const gridOnDisplay = displayGrid(session)
   const pageItems = useMemo(
     () => playersView
-      ? items.filter((item): item is ObjectItem => item.type === 'object' && item.objectType === 'player' && item.visible !== false)
+      ? items.filter((item): item is ObjectItem => isPlayerMovable(item) && item.visible !== false)
       : items,
     [items, playersView],
   )
@@ -1852,24 +1940,16 @@ function EditorPage({
       }[event.key]
       if (!direction || selectedItem?.type !== 'object' || !selectedItem.position) return
       event.preventDefault()
-      const [dx, dy] = direction
-      const { column, row } = selectedItem.position
-      const size = OBJECT_SIZE_CELLS[selectedItem.size ?? 'S/M']
-      const nextColumn = column + dx
-      const nextRow = row + dy
-      if (nextColumn < 0 || nextRow < 0
-        || (dx !== 0 && (nextColumn + size) * cellSize > grid.width && nextColumn >= column)
-        || (dy !== 0 && (nextRow + size) * cellSize > grid.height && nextRow >= row)) return
+      const position = stepPosition(selectedItem, direction[0], direction[1], columns, rows)
+      if (!position) return
       onUpdate({ items: items.map((item) => (
-        item.id === selectedItem.id && item.type === 'object'
-          ? { ...item, position: { column: nextColumn, row: nextRow } }
-          : item
+        item.id === selectedItem.id && item.type === 'object' ? { ...item, position } : item
       )) })
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [cellSize, grid.width, grid.height, isBusy, onUpdate, pageItems, selectItem, selectedItem, selectedItemId])
+  }, [columns, rows, isBusy, onUpdate, pageItems, selectItem, selectedItem, selectedItemId])
 
   if (!selectedItem) {
     if (!playersView) throw new Error('Selected editor item was not found')
@@ -1884,10 +1964,10 @@ function EditorPage({
             onReorder={() => {}}
             showAddItem={false}
             allowReorder={false}
-            isItemSelectable={(item) => item.type === 'object' && item.objectType === 'player'}
+            isItemSelectable={isPlayerMovable}
           />
           <section className="workspace panel">
-            <p className="empty-players-message">No visible players yet. Set an object to Player and show it in DM.</p>
+            <p className="empty-players-message">No visible players or items yet. Show a Player or Item object in DM.</p>
           </section>
         </div>
       </main>
@@ -1978,7 +2058,7 @@ function EditorPage({
           onReorder={reorderItems}
           showAddItem={!playersView}
           allowReorder={!playersView}
-          isItemSelectable={(item) => !playersView || (item.type === 'object' && item.objectType === 'player')}
+          isItemSelectable={(item) => !playersView || isPlayerMovable(item)}
         />
         <section className="workspace panel" aria-label="Canvas preview">
           <div className="canvas-stage">
@@ -1990,8 +2070,8 @@ function EditorPage({
                 {Array.from({ length: Math.ceil(columns / columnStep) }, (_, index) => {
                   const column = index * columnStep
                   return <span className="grid-coordinate-label" key={column} style={{
-                    position: 'absolute', top: 0, bottom: 0, left: `${column * cellSize / grid.width * 100}%`,
-                    width: `${Math.min(columnStep * cellSize, grid.width - column * cellSize) / grid.width * 100}%`,
+                    position: 'absolute', top: 0, bottom: 0, left: `${column / columns * 100}%`,
+                    width: `${Math.min(columnStep, columns - column) / columns * 100}%`,
                   }}>{column + 1}</span>
                 })}
               </div>
@@ -2002,8 +2082,8 @@ function EditorPage({
                 {Array.from({ length: Math.ceil(rows / rowStep) }, (_, index) => {
                   const row = index * rowStep
                   return <span className="grid-coordinate-label" key={row} style={{
-                    position: 'absolute', left: 0, right: 0, top: `${row * cellSize / grid.height * 100}%`,
-                    height: `${Math.min(rowStep * cellSize, grid.height - row * cellSize) / grid.height * 100}%`,
+                    position: 'absolute', left: 0, right: 0, top: `${row / rows * 100}%`,
+                    height: `${Math.min(rowStep, rows - row) / rows * 100}%`,
                   }}>{rowLabel(row)}</span>
                 })}
               </div>
@@ -2020,7 +2100,7 @@ function EditorPage({
               />
             </div> : <p className="panel-description">No complete cells fit in the maximum dimensions.</p>}
           </div>
-          <footer className="workspace-footer"><span>{grid.width} × {grid.height} px</span><span>{columns} × {rows} cells</span></footer>
+          <footer className="workspace-footer"><span>{gridOnDisplay.width} × {gridOnDisplay.height} px on display</span><span>{columns} × {rows} cells</span></footer>
         </section>
         <aside className={`properties-panel panel has-delete-button${playersView ? '' : ' has-secondary-button'}${selectedItem.type === 'grid' ? ' has-tertiary-button' : ''}`} aria-label="Properties">
           {selectedItem.type === 'object' && (
@@ -2079,7 +2159,7 @@ function EditorPage({
               <HoldToDeleteButton kind="session" onDelete={onSessionDelete} />
               <GridProperties
                 session={session}
-                grid={grid}
+                grid={gridOnDisplay}
                 onSessionRename={onSessionRename}
                 onUpdate={onUpdate}
               />
@@ -2098,6 +2178,134 @@ function EditorPage({
           )}
         </aside>
       </div>
+    </main>
+  )
+}
+
+function ControllerPage({ session, isBusy, onUpdate }: { session: EditorSession, isBusy: boolean, onUpdate: (changes: SessionChanges) => void }) {
+  // Hidden objects stay listed so they can be shown again from here.
+  const selectableItems = useMemo(() => session.items.filter(isPlayerMovable), [session.items])
+  const [selectedItemId, setSelectedItemId] = useState(() => {
+    const id = objectIdFromLocation()
+    return selectableItems.some((item) => item.id === id) ? id ?? '' : selectableItems[0]?.id ?? ''
+  })
+
+  useEffect(() => {
+    const selectFromLocation = () => {
+      const id = objectIdFromLocation()
+      setSelectedItemId(selectableItems.some((item) => item.id === id) ? id ?? '' : selectableItems[0]?.id ?? '')
+    }
+    selectFromLocation()
+    window.addEventListener('popstate', selectFromLocation)
+    return () => window.removeEventListener('popstate', selectFromLocation)
+  }, [selectableItems])
+
+  const selectItem = (id: string) => {
+    setSelectedItemId(id)
+    setEditorPath(id)
+  }
+
+  useEffect(() => {
+    document.querySelector('.controller-page .item-button[aria-pressed="true"]')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+  }, [selectedItemId])
+
+  const selectedItem = selectableItems.find((item) => item.id === selectedItemId)
+  const grid = previewGrid(session)
+  const { columns, rows } = gridCounts(grid)
+  const updateSelected = (changes: Partial<ObjectItem>) => {
+    if (!selectedItem) return
+    onUpdate({ items: session.items.map((item) => item.id === selectedItem.id && item.type === 'object' ? { ...item, ...changes } : item) })
+  }
+  const areaEffect = selectedItem?.areaEffect ?? 'Off'
+  const distance = selectedItem?.distance ?? 5
+  const canRotate = areaEffect === 'Cone' || areaEffect === 'Line' || areaEffect === 'Burst'
+  const burstCorner = selectedItem?.burstCorner ?? 'top-left'
+  const rotate = (step: number) => {
+    if (!selectedItem) return
+    if (areaEffect !== 'Burst') return updateSelected(rotationChanges(selectedItem, grid, step))
+    const clockwise = ['top-left', 'top-right', 'bottom-right', 'bottom-left'] as const
+    updateSelected({ burstCorner: clockwise[(clockwise.indexOf(burstCorner) + step + clockwise.length) % clockwise.length] })
+  }
+  const isHidden = selectedItem?.visible === false
+  const icon = (path: string) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>
+  const directions = [
+    { label: 'Up', dx: 0, dy: -1, area: 'up', path: 'M12 5v14M5 12l7-7 7 7' },
+    { label: 'Left', dx: -1, dy: 0, area: 'left', path: 'M5 12h14M12 5l-7 7 7 7' },
+    { label: 'Right', dx: 1, dy: 0, area: 'right', path: 'M19 12H5M12 5l7 7-7 7' },
+    { label: 'Down', dx: 0, dy: 1, area: 'down', path: 'M12 19V5M5 12l7 7 7-7' },
+  ]
+
+  return (
+    <main className="controller-page" aria-busy={isBusy} inert={isBusy}>
+      <ItemsPanel
+        items={selectableItems}
+        selectedItemId={selectedItemId}
+        onSelectItem={selectItem}
+        onAddItem={() => {}}
+        onReorder={() => {}}
+        showAddItem={false}
+        allowReorder={false}
+      />
+      <section className="controller-pad panel" aria-label="Controller">
+        <div className="controller-aoe">
+          <p className="controller-aoe-readout" aria-live="polite">
+            <span className="controller-aoe-label">Area of effect</span>
+            <span className="controller-aoe-type">{selectedItem ? areaEffect : '—'}</span>
+            {selectedItem && areaEffect !== 'Off' && <span className="controller-aoe-distance">{distance} ft</span>}
+            {selectedItem && areaEffect === 'Burst' && (
+              <span className="controller-aoe-distance">{BURST_CORNERS.find((corner) => corner.value === burstCorner)?.label}</span>
+            )}
+          </p>
+          <button className="controller-aoe-button" type="button" disabled={!selectedItem}
+            onClick={() => updateSelected({ areaEffect: AREA_EFFECTS[(AREA_EFFECTS.indexOf(areaEffect) + 1) % AREA_EFFECTS.length] })}>
+            Change type
+          </button>
+        </div>
+        <div className="controller-grid-area">
+          <div className="controller-grid">
+            <button className="controller-button" type="button" style={{ gridArea: 'minus' }} aria-label="Decrease distance" title="Decrease distance"
+              disabled={!selectedItem || areaEffect === 'Off' || distance <= 5} onClick={() => updateSelected({ distance: distance - 5 })}>
+              {icon('M5 12h14')}
+            </button>
+            <button className="controller-button" type="button" style={{ gridArea: 'plus' }} aria-label="Increase distance" title="Increase distance"
+              disabled={!selectedItem || areaEffect === 'Off'} onClick={() => updateSelected({ distance: distance + 5 })}>
+              {icon('M5 12h14M12 5v14')}
+            </button>
+            {directions.map(({ label, dx, dy, area, path }) => {
+              const position = selectedItem ? stepPosition(selectedItem, dx, dy, columns, rows) : null
+              return (
+                <button key={area} className="controller-button" type="button" style={{ gridArea: area }}
+                  aria-label={`Move ${label.toLowerCase()}`} title={label} disabled={!position}
+                  onClick={() => { if (position) updateSelected({ position }) }}>
+                  {icon(path)}
+                </button>
+              )
+            })}
+            <button className="controller-button controller-visibility-button" type="button" style={{ gridArea: 'show' }}
+              aria-label="Show object on display" aria-pressed={!!selectedItem && !isHidden} title={isHidden ? 'Show' : 'Hide'}
+              disabled={!selectedItem} onClick={() => updateSelected({ visible: isHidden })}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+                {isHidden && <path d="M3 3l18 18" />}
+              </svg>
+            </button>
+            <button className="controller-button" type="button" style={{ gridArea: 'ccw' }} aria-label="Rotate counterclockwise" title="Rotate counterclockwise"
+              disabled={!selectedItem || !canRotate} onClick={() => rotate(-1)}>
+              {icon('M4 4v5h5M4.6 9A8 8 0 1 1 4 13')}
+            </button>
+            <button className="controller-button" type="button" style={{ gridArea: 'cw' }} aria-label="Rotate clockwise" title="Rotate clockwise"
+              disabled={!selectedItem || !canRotate} onClick={() => rotate(1)}>
+              {icon('M20 4v5h-5M19.4 9A8 8 0 1 0 20 13')}
+            </button>
+          </div>
+        </div>
+        {!selectedItem && <p className="controller-message">No Player or Item objects yet.</p>}
+        {selectedItem && !selectedItem.position && (
+          <p className="controller-message">Place {selectedItem.name} on the grid to move it.</p>
+        )}
+      </section>
     </main>
   )
 }
@@ -2124,8 +2332,8 @@ function EditorApp({ playersView }: { playersView: boolean }) {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: session.name, cellSize: session.cellSize, items: session.items,
-          gridWidth: session.gridWidth, gridHeight: session.gridHeight,
+          name: session.name, cellWidth: session.cellWidth, cellHeight: session.cellHeight, items: session.items,
+          gridWidth: session.gridWidth, gridHeight: session.gridHeight, displayCellStretch: session.displayCellStretch,
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
           displayOutlineLineWidth: session.displayOutlineLineWidth,
@@ -2167,7 +2375,9 @@ function EditorApp({ playersView }: { playersView: boolean }) {
     let isCurrent = true
     const loadInitialSession = async () => {
       try {
-        const { sessions: availableSessions, session } = await loadSelectedSession()
+        const { sessions: availableSessions, session } = isController
+          ? { sessions: [], session: await apiRequest<EditorSession>('/api/display-session') }
+          : await loadSelectedSession()
         if (!isCurrent) return
         setSessions(availableSessions)
         activeSessionRef.current = session
@@ -2481,7 +2691,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
   const isBusy = isLoading || isSwitching
   return (
     <>
-      <Navigation
+      {!isController && <Navigation
         isPlayersView={playersView}
         sessions={sessions}
         activeSessionId={activeSession?.id || ''}
@@ -2494,7 +2704,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
         onExportSession={exportSession}
         onViewNavigate={navigateView}
         onDisplay={openDisplay}
-      />
+      />}
       {errorMessage && (
         <p className="session-error" role="alert">{errorMessage}</p>
       )}
@@ -2506,7 +2716,10 @@ function EditorApp({ playersView }: { playersView: boolean }) {
       {!isLoading && !activeSession && (
         <p className="session-error" role="alert">No session is available.</p>
       )}
-      {activeSession && (
+      {activeSession && isController && (
+        <ControllerPage key={activeSession.id} session={activeSession} isBusy={isSwitching} onUpdate={updateActiveSession} />
+      )}
+      {activeSession && !isController && (
         <EditorPage
           key={activeSession.id}
           playersView={playersView}
@@ -2525,6 +2738,8 @@ function EditorApp({ playersView }: { playersView: boolean }) {
 }
 
 function DisplayApp() {
+  const isCellSize = (value: unknown) => typeof value === 'number' && Number.isInteger(value)
+    && ((value >= 10 && value <= 70) || value === 8 || value === 80)
   const [session, setSession] = useState<(EditorSession & { selectedObjectId?: string | null }) | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -2541,8 +2756,10 @@ function DisplayApp() {
       if (
         typeof loaded !== 'object' || loaded === null
         || !('id' in loaded) || typeof loaded.id !== 'string'
-        || !('cellSize' in loaded) || typeof loaded.cellSize !== 'number' || !Number.isInteger(loaded.cellSize)
-        || ((loaded.cellSize < 10 || loaded.cellSize > 70) && loaded.cellSize !== 8 && loaded.cellSize !== 80)
+        || !('cellWidth' in loaded) || !isCellSize(loaded.cellWidth)
+        || !('cellHeight' in loaded) || !isCellSize(loaded.cellHeight)
+        || ('displayCellStretch' in loaded && (typeof loaded.displayCellStretch !== 'number'
+          || !Number.isInteger(loaded.displayCellStretch) || loaded.displayCellStretch < 0 || loaded.displayCellStretch > 100))
         || !('items' in loaded) || !Array.isArray(loaded.items)
         || ('displayObjectStyle' in loaded && !DISPLAY_OBJECT_STYLES.some((style) => style === loaded.displayObjectStyle))
         || ('displayAreaStyle' in loaded && !DISPLAY_AREA_STYLES.some((style) => style === loaded.displayAreaStyle))
@@ -2576,7 +2793,7 @@ function DisplayApp() {
     return () => events.close()
   }, [])
 
-  const grid = session && sessionGrid(session)
+  const grid = session && displayGrid(session)
   const objectStyle = session?.displayObjectStyle ?? 'fill'
   const objectOpacity = DISPLAY_FILL_OPACITY[objectStyle]
   const areaOpacity = DISPLAY_FILL_OPACITY[session?.displayAreaStyle ?? 'outline']
@@ -2586,11 +2803,12 @@ function DisplayApp() {
     ? session.items.find((item): item is ObjectItem => item.type === 'object'
       && item.id === session.selectedObjectId && item.visible !== false && item.position !== null)
     : undefined
-  const selection = selectedObject?.position && grid ? {
-    x: selectedObject.position.column * grid.cellSize,
-    y: selectedObject.position.row * grid.cellSize,
-    size: OBJECT_SIZE_CELLS[selectedObject.size ?? 'S/M'] * grid.cellSize,
-  } : null
+  const selection = selectedObject?.position && grid ? (() => {
+    const size = OBJECT_SIZE_CELLS[selectedObject.size ?? 'S/M']
+    const { column, row } = selectedObject.position
+    if (column >= grid.columns || row >= grid.rows) return null
+    return cellBox(grid, column, row, Math.min(size, grid.columns - column), Math.min(size, grid.rows - row))
+  })() : null
   return (
     <>
       {session && grid && areas && (
@@ -2615,11 +2833,11 @@ function DisplayApp() {
             />
             {selection && (
               <svg className="display-selection" width={grid.width} height={grid.height} aria-hidden="true">
-                <g stroke="#ff0000" strokeWidth={Math.max(2, grid.cellSize * 0.08)} strokeLinecap="round">
-                  <line x1={selection.x + selection.size * 0.1} y1={selection.y + selection.size * 0.1}
-                    x2={selection.x + selection.size * 0.9} y2={selection.y + selection.size * 0.9} />
-                  <line x1={selection.x + selection.size * 0.9} y1={selection.y + selection.size * 0.1}
-                    x2={selection.x + selection.size * 0.1} y2={selection.y + selection.size * 0.9} />
+                <g stroke="#ff0000" strokeWidth={Math.max(2, Math.min(session.cellWidth, session.cellHeight) * 0.08)} strokeLinecap="round">
+                  <line x1={selection.x + selection.w * 0.1} y1={selection.y + selection.h * 0.1}
+                    x2={selection.x + selection.w * 0.9} y2={selection.y + selection.h * 0.9} />
+                  <line x1={selection.x + selection.w * 0.9} y1={selection.y + selection.h * 0.1}
+                    x2={selection.x + selection.w * 0.1} y2={selection.y + selection.h * 0.9} />
                 </g>
               </svg>
             )}

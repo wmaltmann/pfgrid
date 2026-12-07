@@ -15,27 +15,44 @@ A React + TypeScript app powered by Vite with three pages:
   query parameter; reopening that URL restores the selection in the currently
   selected session.
 - `/` is the Players page. Its list contains all visible objects, but only
-  Player objects can be selected. Its grid also shows visible Items and NPCs.
+  Player and Item objects can be selected and moved; NPCs are shown but locked.
   Objects can be edited here, but visibility and object types are controlled
   only in the DM view.
+- `/controller` is a mobile-friendly Controller page without the main navigation
+  bar. It follows the active display session and lists only Player and Item
+  objects, including hidden ones. A 3 × 3 pad moves the selected object one cell
+  up, left, right, or down; the center button shows or hides it on the display;
+  the top corners decrease or increase its area-of-effect distance by 5; and the
+  bottom corners rotate Cone and Line areas or step a Burst's corner clockwise or
+  counterclockwise. A readout on the left shows the area-of-effect type,
+  distance, and Burst corner, with a button below it to cycle the type.
 
 Cell height and width default to **40px** (32 columns × 18 rows). The DM view starts
 with a `Grid` item; select it to view grid settings. Use `+` to add `object`
 items, which receive a random color and show editable name and color properties
 when selected. Click the name to edit it, then press Enter or click away to save;
 use the 37-color hexagonal palette to change its color. Grid properties allow
-whole-pixel cell sizes from 10 to 70 and maximum width and height from 1
+separate whole-pixel cell widths and heights from 10 to 70 and maximum width and height from 1
 to 8192 whole pixels. Each dimension is rounded down to a whole number of cells:
 for example, a 103 × 81 maximum with 20px cells produces a 100 × 80 grid.
 If either maximum is smaller than one cell, no grid is shown until it is adjusted.
-Existing sessions with the former 8px or 80px sizes keep those values
-until changed. Press Enter or leave a numeric field to apply it; invalid
-values are reported without changing the grid. Cells stay square. New object placements must fit
+Sessions saved or exported with the former single cell size are converted to
+matching cell widths and heights. Existing sessions with the former 8px or 80px
+sizes keep those values until changed. Press Enter or leave a numeric field to apply it; invalid
+values are reported without changing the grid. Cell width and height apply to
+`/display` only; the DM and Players previews always show square cells using the
+same column and row counts. New object placements must fit
 entirely in the visible grid. Existing positions are retained and clipped when
 the grid shrinks, and can be moved back or restored by enlarging it. In the
 editor, the preview scales and its grid lines remain white and 1px wide.
 
-The **Display only** section of Grid properties controls the display grid's
+The **Display only** section of Grid properties offers **Edge cell stretch**
+(0 to 100%, 0 by default) to compensate for projectors that shrink cells toward
+the left and right edges. Display cell widths grow linearly with distance from
+the horizontal center of the maximum width: the cell width setting applies at
+the center, and cells at the edges are that percentage wider. Rows are
+unaffected. Because outer cells are wider, fewer columns fit, and the column
+count in every view is reduced to match. The section also controls the display grid's
 color, line width (1 to 10 whole pixels), and appearance:
 Full grid, outside Outline, Corners (the outside edges of the four corner
 cells), or Off. It also
@@ -89,7 +106,7 @@ Object properties are grouped into Object, Area of effect, and Reach sections.
 Object items store their name, color, optional grid position, area-of-effect
 distance and type: Item, Player, or NPC. The DM controls visibility for
 all types; hidden objects do not appear on the Players page or display. Only
-visible Player objects appear on the Players page. Area-of-effect distance
+visible Player and Item objects can be selected on the Players page. Area-of-effect distance
 defaults to 5 and accepts multiples of 5 starting at 5, with no upper limit.
 Reach is available only for Player and NPC types and defaults off with a
 distance of 5; both distance controls accept multiples of 5. Enabled reach is
