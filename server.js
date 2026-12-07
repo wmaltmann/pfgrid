@@ -20,7 +20,7 @@ const tlsCertPath = process.env.TLS_CERT_PATH
 const kioskSocketPath = process.env.PFGRID_KIOSK_SOCKET
 const displayFillStyles = new Set(['fill', '75', '50', '25', 'outline'])
 const displayGridStyles = new Set(['full', 'outline', 'corners', 'off'])
-const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Cone', 'Line'])
+const areaEffects = new Set(['Off', 'Emanation', 'Burst', 'Torch', 'Cone', 'Line', 'Reach'])
 const objectTypes = new Set(['item', 'player', 'npc'])
 const objectSizes = new Set(['S/M', 'L', 'XL', 'XXL'])
 const burstCorners = new Set(['top-left', 'top-right', 'bottom-left', 'bottom-right'])
@@ -74,10 +74,25 @@ function normalizeCellSize(state) {
 }
 
 // Must match gridColumnCount in src/main.tsx.
-function gridColumnCount(maxWidth, cellWidth, stretch) {
+function gridColumnCount(maxWidth, cellWidth, stretch, curve = 1) {
   if (stretch === 0) return Math.floor(maxWidth / cellWidth)
   const k = stretch / 100
-  return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
+  if (curve === 1) return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
+  const steps = 2000
+  let sum = 0
+  for (let index = 0; index <= steps; index += 1) {
+    const weight = index === 0 || index === steps ? 1 : index % 2 ? 4 : 2
+    sum += weight / (1 + k * Math.pow(index / steps, curve))
+  }
+  return Math.floor(maxWidth * (sum / (3 * steps)) / cellWidth)
+}
+
+function isStretchCurve(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0.1 && value <= 3
+}
+
+function isValidDistance(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 5 && value % 5 === 0
 }
 
 function normalizeItems(items) {
@@ -89,7 +104,15 @@ function normalizeItems(items) {
       if (next.objectType === undefined) next.objectType = item.player ? 'player' : 'item'
       delete next.player
     }
-    if (next.objectType !== 'player' && next.objectType !== 'npc') {
+    // Legacy reach settings become the Reach area effect when no other area effect is set.
+    const legacyReachValid = (item.reach === undefined || typeof item.reach === 'boolean')
+      && (item.reachDistance === undefined || isValidDistance(item.reachDistance))
+    if (legacyReachValid && (item.reach !== undefined || item.reachDistance !== undefined)) {
+      if (item.reach === true && (next.objectType === 'player' || next.objectType === 'npc')
+        && (next.areaEffect ?? 'Off') === 'Off') {
+        next.areaEffect = 'Reach'
+        next.distance = item.reachDistance ?? 5
+      }
       delete next.reach
       delete next.reachDistance
     }
@@ -134,6 +157,7 @@ async function loadStore() {
 let { sessions, displaySessionId } = await loadStore()
 let writeQueue = Promise.resolve()
 const displayClients = new Set()
+const sessionClients = new Map()
 const selectedObjects = new Map()
 
 function displaySession() {
@@ -157,11 +181,17 @@ function updateSessions(update) {
     const { nextSessions, nextDisplaySessionId = displaySessionId, result } = update(sessions, displaySessionId)
     await persistSessions(nextSessions, nextDisplaySessionId)
     const previousDisplay = displaySession()
+    const previousSessions = sessions
     sessions = nextSessions
     displaySessionId = nextDisplaySessionId
     const activeSession = displaySession()
     if (activeSession !== previousDisplay) {
       for (const client of displayClients) sendDisplaySession(client, activeSession)
+    }
+    for (const session of nextSessions) {
+      const clients = sessionClients.get(session.id)
+      if (!clients || previousSessions.includes(session)) continue
+      for (const client of clients) client.write(`data: ${JSON.stringify(session)}\n\n`)
     }
     return result
   })
@@ -177,8 +207,7 @@ if (sessions.length === 0) {
   && (session.items.some((item) => item && item.type === 'object'
     && (item.areaEffect === 'Code'
       || item.player !== undefined
-      || ((item.objectType !== 'player' && item.objectType !== 'npc')
-        && (item.reach !== undefined || item.reachDistance !== undefined))))
+      || item.reach !== undefined || item.reachDistance !== undefined))
     || session.items.findIndex((item) => item && item.type === 'grid' && item.id === 'grid') > 0))) {
   sessions = sessions.map((session) => Array.isArray(session.items)
     ? { ...session, items: normalizeItems(session.items) }
@@ -252,7 +281,8 @@ function isValidSessionState(value, previous) {
   const width = value?.gridWidth ?? 1280
   const height = value?.gridHeight ?? 720
   const stretch = value?.displayCellStretch ?? 0
-  const columns = gridColumnCount(width, value?.cellWidth, stretch)
+  const curve = isStretchCurve(value?.displayCellStretchCurve) ? value.displayCellStretchCurve : 1
+  const columns = gridColumnCount(width, value?.cellWidth, stretch, curve)
   const rows = Math.floor(height / value?.cellHeight)
   if (
     !value
@@ -267,6 +297,7 @@ function isValidSessionState(value, previous) {
       !Number.isInteger(value.displayCellStretch)
       || value.displayCellStretch < 0 || value.displayCellStretch > 100
     ))
+    || (value.displayCellStretchCurve !== undefined && !isStretchCurve(value.displayCellStretchCurve))
     || !Number.isSafeInteger(columns) || !Number.isSafeInteger(rows)
     || (value.displayObjectStyle !== undefined && !displayFillStyles.has(value.displayObjectStyle))
     || (value.displayAreaStyle !== undefined && !displayFillStyles.has(value.displayAreaStyle))
@@ -308,22 +339,10 @@ function isValidSessionState(value, previous) {
       || !/^#[0-9a-f]{6}$/i.test(item.color)
       || (item.player !== undefined && typeof item.player !== 'boolean')
       || (item.objectType !== undefined && !objectTypes.has(item.objectType))
-      || ((item.reach !== undefined || item.reachDistance !== undefined)
-        && item.objectType !== 'player' && item.objectType !== 'npc')
+      || item.reach !== undefined || item.reachDistance !== undefined
+      || (item.areaEffect === 'Reach' && item.objectType !== 'player' && item.objectType !== 'npc')
       || (item.visible !== undefined && typeof item.visible !== 'boolean')
-      || (item.distance !== undefined && (
-        typeof item.distance !== 'number'
-        || !Number.isFinite(item.distance)
-        || item.distance < 5
-        || item.distance % 5 !== 0
-      ))
-      || (item.reach !== undefined && typeof item.reach !== 'boolean')
-      || (item.reachDistance !== undefined && (
-        typeof item.reachDistance !== 'number'
-        || !Number.isFinite(item.reachDistance)
-        || item.reachDistance < 5
-        || item.reachDistance % 5 !== 0
-      ))
+      || (item.distance !== undefined && !isValidDistance(item.distance))
       || (item.areaEffect !== undefined && !areaEffects.has(item.areaEffect))
       || (item.size !== undefined && !objectSizes.has(item.size))
       || (item.burstCorner !== undefined && !burstCorners.has(item.burstCorner))
@@ -363,6 +382,7 @@ function sessionFields(state) {
     gridWidth: state.gridWidth,
     gridHeight: state.gridHeight,
     displayCellStretch: state.displayCellStretch,
+    displayCellStretchCurve: state.displayCellStretchCurve,
     displayObjectStyle: state.displayObjectStyle,
     displayAreaStyle: state.displayAreaStyle,
     displayGridStyle: state.displayGridStyle,
@@ -471,6 +491,34 @@ async function handleApiRequest(request, response, url) {
       return { nextSessions: [...currentSessions, imported], result: imported }
     })
     sendJson(response, 201, session)
+    return
+  }
+
+  const eventsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/events$/)
+  if (eventsMatch) {
+    if (request.method !== 'GET') {
+      response.setHeader('Allow', 'GET')
+      sendJson(response, 405, { error: 'Method not allowed' })
+      return
+    }
+    const sessionId = decodeURIComponent(eventsMatch[1])
+    if (!sessions.some((session) => session.id === sessionId)) throw httpError(404, 'Session not found')
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    if (!sessionClients.has(sessionId)) sessionClients.set(sessionId, new Set())
+    sessionClients.get(sessionId).add(response)
+    response.write(': connected\n\n')
+    const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 20000)
+    response.on('close', () => {
+      clearInterval(heartbeat)
+      const clients = sessionClients.get(sessionId)
+      clients?.delete(response)
+      if (clients?.size === 0) sessionClients.delete(sessionId)
+    })
     return
   }
 

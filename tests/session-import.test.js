@@ -80,6 +80,10 @@ test('import creates independent validated sessions without changing the display
         id: 'item', type: 'object', name: 'Item', color: '#0000ff', objectType: 'item',
         reach: true, reachDistance: 10, position: null,
       },
+      {
+        id: 'caster', type: 'object', name: 'Caster', color: '#00ffff', objectType: 'player',
+        areaEffect: 'Emanation', distance: 20, reach: true, reachDistance: 10, position: null,
+      },
     ],
     extra: 'not stored',
   }
@@ -96,14 +100,22 @@ test('import creates independent validated sessions without changing the display
   assert.equal(imported.displayOutlineLineWidth, 7)
   assert.equal(imported.displayReach, false)
   assert.equal(imported.displayReachLineWidth, 4)
+  // Legacy reach becomes the Reach area effect unless another area effect is already set.
   assert.deepEqual(imported.items, [
     exported.items[0],
     {
       id: 'object', type: 'object', name: 'Object', color: '#ff0000', objectType: 'player',
-      reach: true, reachDistance: 10, position: { row: 3, column: 3 },
+      areaEffect: 'Reach', distance: 10, position: { row: 3, column: 3 },
     },
-    exported.items[2],
+    {
+      id: 'npc', type: 'object', name: 'NPC', color: '#00ff00', objectType: 'npc',
+      visible: false, areaEffect: 'Reach', distance: 15, position: null,
+    },
     { id: 'item', type: 'object', name: 'Item', color: '#0000ff', objectType: 'item', position: null },
+    {
+      id: 'caster', type: 'object', name: 'Caster', color: '#00ffff', objectType: 'player',
+      areaEffect: 'Emanation', distance: 20, position: null,
+    },
   ])
   assert.equal(imported.extra, undefined)
   assert.deepEqual(await (await fetch(`${base}/api/sessions/${imported.id}`)).json(), imported)
@@ -128,11 +140,14 @@ test('import creates independent validated sessions without changing the display
     { ...exported, displayReachLineWidth: 11 },
     { ...exported, displayCellStretch: 101 },
     { ...exported, displayCellStretch: -1 },
+    { ...exported, displayCellStretchCurve: 0.05 },
+    { ...exported, displayCellStretchCurve: '1' },
     { ...exported, cellWidth: 40, cellHeight: 71 },
     { ...exported, items: exported.items.map((item) => item.type === 'object' ? { ...item, player: 'yes' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'npc' ? { ...item, objectType: 'monster' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'object' ? { ...item, reach: 'yes' } : item) },
     { ...exported, items: exported.items.map((item) => item.id === 'object' ? { ...item, reachDistance: 7 } : item) },
+    { ...exported, items: exported.items.map((item) => item.id === 'item' ? { ...item, areaEffect: 'Reach' } : item) },
   ]) {
     assert.equal((await send(invalid)).status, 400)
   }
@@ -187,4 +202,11 @@ test('import creates independent validated sessions without changing the display
   assert.equal(placedSession.cellHeight, 30)
   assert.equal(placedSession.displayCellStretch, 50)
   assert.equal((await place(9)).status, 400)
+
+  // A 0.5 curve stretches inner cells more than linear, so only 7 columns fit.
+  stretched.displayCellStretchCurve = 0.5
+  const curved = await place(6)
+  assert.equal(curved.status, 200)
+  assert.equal((await curved.json()).displayCellStretchCurve, 0.5)
+  assert.equal((await place(7)).status, 400)
 })

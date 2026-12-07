@@ -138,8 +138,6 @@ dl { margin: 0; }
 .property-error { max-width: 160px; color: #f27b7b; }
 .area-effect-control { min-width: 0; margin: 0; padding: 0; border: 0; }
 .area-effect-control legend { padding: 0; margin-bottom: 4px; color: #9299ad; font-size: 11px; }
-.reach-toggle { display: flex; align-items: center; gap: 8px; min-height: 30px; color: #9299ad; font-size: 11px; }
-.reach-toggle input { width: auto; min-height: auto; accent-color: #8d7bd1; }
 .area-effect-options { display: flex; flex-wrap: wrap; gap: 4px; }
 .burst-corner-options { display: grid; grid-template-columns: repeat(2, max-content); }
 .rotation-control { display: flex; flex-direction: column; width: 160px; gap: 4px; color: #9299ad; font-size: 11px; }
@@ -186,7 +184,7 @@ dl { margin: 0; }
 .controller-aoe-type, .controller-aoe-distance { font-size: clamp(18px, 5vw, 28px); line-height: 1.2; }
 .controller-aoe-type { color: #d3c9ff; font-weight: 700; white-space: nowrap; }
 .controller-aoe-distance { color: #e9eaf2; font-weight: 600; }
-.controller-aoe-button { min-height: 88px; padding: 12px 8px; border: 2px solid #62548e; border-radius: 14px; background: #2a253d; color: #e4dcff; font-size: clamp(18px, 5vw, 24px); font-weight: 700; cursor: pointer; touch-action: manipulation; }
+.controller-aoe-button { align-self: center; max-width: 100%; min-height: 0; padding: 6px; border: 2px solid #62548e; border-radius: 14px; background: #2a253d; color: #e4dcff; font-size: 18px; font-weight: 700; line-height: 1.15; cursor: pointer; touch-action: manipulation; }
 .controller-aoe-button:active:not(:disabled) { background: #6d5bd0; color: #fff; }
 .controller-aoe-button:disabled { cursor: not-allowed; opacity: .4; }
 .controller-grid-area { flex: 1; min-width: 0; min-height: 0; container-type: size; display: grid; place-items: center; }

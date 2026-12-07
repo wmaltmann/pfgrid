@@ -23,9 +23,11 @@ A React + TypeScript app powered by Vite with three pages:
   objects, including hidden ones. A 3 × 3 pad moves the selected object one cell
   up, left, right, or down; the center button shows or hides it on the display;
   the top corners decrease or increase its area-of-effect distance by 5; and the
-  bottom corners rotate Cone and Line areas or step a Burst's corner clockwise or
-  counterclockwise. A readout on the left shows the area-of-effect type,
-  distance, and Burst corner, with a button below it to cycle the type.
+  bottom corners rotate Cone and Line areas or step a Burst's or Torch's corner
+  clockwise or counterclockwise. A readout on the left shows the area-of-effect
+  type, distance, and Burst or Torch corner, with a button below it to cycle the
+  type. For Player objects the cycle also includes the **Reach** type. Open it
+  from the Controller link in the DM and Players navigation bar.
 
 Cell height and width default to **40px** (32 columns × 18 rows). The DM view starts
 with a `Grid` item; select it to view grid settings. Use `+` to add `object`
@@ -48,9 +50,14 @@ editor, the preview scales and its grid lines remain white and 1px wide.
 
 The **Display only** section of Grid properties offers **Edge cell stretch**
 (0 to 100%, 0 by default) to compensate for projectors that shrink cells toward
-the left and right edges. Display cell widths grow linearly with distance from
-the horizontal center of the maximum width: the cell width setting applies at
-the center, and cells at the edges are that percentage wider. Rows are
+the left and right edges. Display cell widths grow with distance from the
+horizontal center of the maximum width: the cell width setting applies at the
+center, and cells at the edges are that percentage wider. **Stretch curve**
+(0.1 to 3, 1 by default) shapes how the stretch grows: 1 is linear, values below
+1 add stretch quickly near the center and level off toward the edges, and values
+above 1 keep the center nearly uniform and stretch mostly at the edges. A cell
+at distance d from the center is cell width × (1 + stretch × (d ÷ half the
+maximum width)^curve) wide. Rows are
 unaffected. Because outer cells are wider, fewer columns fit, and the column
 count in every view is reduced to match. The section also controls the display grid's
 color, line width (1 to 10 whole pixels), and appearance:
@@ -63,14 +70,14 @@ are off by default.
 The section also
 controls **Objects on display**: Fill (the default), 75%, 50%, 25%, or Outline.
 Percentages control footprint fill opacity while object outlines remain solid.
-Burst objects remain corner markers in every mode. **Area effects on display** offers Fill, 75%, 50%, 25%, and
+Burst and Torch objects remain corner markers in every mode. **Area effects on display** offers Fill, 75%, 50%, 25%, and
 Outline (the default). Outline line width controls object and area outlines
 on the display, from 1 to 10 whole pixels (3px by default). Percentages control area fill opacity; area outlines
 remain fully opaque regardless of the setting or grid appearance. Area fills
 are beneath objects and grid lines and show through translucent objects. Overlapping areas share cells in equal
 vertical color bands. An emanation does not fill its own object's footprint;
 other overlapping effects can still cover it.
-**Show reach on display** controls reach hatching on `/display`, independently
+**Show reach on display** controls Reach-area hatching on `/display`, independently
 of reach shown in the DM and Players previews. **Reach line width** sets its
 diagonal hatch width from 1 to 10 whole pixels (1px by default). These display
 settings are saved with the session. Older sessions default to a full white
@@ -88,7 +95,9 @@ selector in the editor navigation to switch sessions, or press **Create Session*
 to create a new one. **Export** downloads the selected session as JSON;
 **Import** adds a JSON session as a new session and selects it for editing
 without changing the active display session. In Grid properties, click the session name to edit it. Changes save
-automatically. Use the monitor icon in Grid properties to make that session
+automatically. The DM, Players, and Controller pages update live when the same
+session is changed from another page or device; changes arriving while a page
+has unsaved edits are skipped, and the last save wins. Use the monitor icon in Grid properties to make that session
 active on all displays; selecting a session for editing alone does not change
 the display. A purple dot in the session selector marks the active display session.
 Hold the trash icon in Grid properties for 3 seconds to delete
@@ -102,30 +111,33 @@ The full-screen icon in Grid properties opens the active display session in
 Chromium kiosk mode on the hosting Raspberry Pi; it does not change which
 session is active. The editor remains open on the device used to click it.
 The Display navigation link opens the display in a new tab after saving.
-Object properties are grouped into Object, Area of effect, and Reach sections.
+Object properties are grouped into Object and Area of effect sections.
 Object items store their name, color, optional grid position, area-of-effect
 distance and type: Item, Player, or NPC. The DM controls visibility for
 all types; hidden objects do not appear on the Players page or display. Only
 visible Player and Item objects can be selected on the Players page. Area-of-effect distance
 defaults to 5 and accepts multiples of 5 starting at 5, with no upper limit.
-Reach is available only for Player and NPC types and defaults off with a
-distance of 5; both distance controls accept multiples of 5. Enabled reach is
-shown as a diagonally hatched emanation around the object's footprint. Area of effect
-defaults to Off and can be set to Emanation, Burst, Cone, or Line. Size defaults
-to S/M and can be set to L, XL, or XXL.
+Area of effect defaults to Off and can be set to Emanation, Burst, Torch, Cone,
+or Line. Player and NPC objects can also use **Reach**, which shows the
+area-of-effect distance as a diagonally hatched emanation around the object's
+footprint. Size defaults to S/M and can be set to L, XL, or XXL.
 Older objects without these properties show the same defaults; the former Code
-area-of-effect value is treated as Cone.
+area-of-effect value is treated as Cone. Older Player and NPC objects with
+reach enabled and no other area effect are converted to the Reach type using
+their reach distance; objects with both an area effect and reach keep the area
+effect.
 With an object selected, click a cell to set its position (for example, `1A`).
 Use the arrow keys to move a placed object one cell at a time; Page Up and Page
 Down cycle through the item list, including Grid. Insert cycles the selected
-object's area effect through Off, Emanation, Burst, Cone, and Line. For Cone
+object's area effect through Off, Emanation, Burst, Torch, Cone, and Line, plus
+Reach for Player and NPC objects. For Cone
 and Line, Home rotates counterclockwise and End rotates clockwise by one step.
 Keyboard shortcuts do not
 interfere with form controls. Objects cannot be moved beyond the grid, although
 an already clipped object can be moved back into it. On very dense grids, focus
 the canvas and use the arrow keys and Enter to place an unplaced object.
 The selected cell is the top-left corner of the footprint: S/M occupies 1 cell,
-L occupies 2 × 2, XL occupies 3 × 3, and XXL occupies 4 × 4. Burst objects show
+L occupies 2 × 2, XL occupies 3 × 3, and XXL occupies 4 × 4. Burst and Torch objects show
 a colored circle at their selected footprint corner instead of a footprint.
 Other objects fill their footprints; Emanation, Cone, and Line also outline theirs.
 Cells that would place any part of the object outside the grid cannot be selected.
@@ -134,10 +146,12 @@ beyond the grid. Where filled objects overlap, each cell shows their colors in e
 vertical bands. Use the eye icon in its properties to show
 or hide it on the display grid; it remains visible in the editor. Existing
 objects are shown by default; new objects are hidden until enabled in the DM
-view. Emanation, Burst, Cone, and Line draw their outer edges in
+view. Emanation, Burst, Torch, Cone, and Line draw their outer edges in
 the object's color on both grids. Emanation is measured from the object's full
 footprint; Burst originates at the selected corner of that footprint (top left
-by default). Cone starts at a corner of the footprint. Its direction buttons
+by default). Torch works like Burst but draws two outlines, one at its distance
+and one at twice its distance; when areas are filled, the ring between them is
+filled at half the inner area's opacity. Cone starts at a corner of the footprint. Its direction buttons
 cycle through 12 positions: the diagonal and the two outward directions at each
 corner. The default is north from the top-left corner. Orthogonal cones start
 two cells wide at that corner. Line is one cell wide and rotates through the

@@ -8,7 +8,17 @@ const isController = window.location.pathname === '/controller'
 const CANVAS_WIDTH = 1280
 const CANVAS_HEIGHT = 720
 const ACTIVE_SESSION_KEY = 'pfgrid.activeSessionId'
-const AREA_EFFECTS = ['Off', 'Emanation', 'Burst', 'Cone', 'Line'] as const
+const AREA_EFFECTS = ['Off', 'Emanation', 'Burst', 'Torch', 'Cone', 'Line', 'Reach'] as const
+
+// Torch originates like Burst, with a second outline at twice its distance.
+function isBurstArea(effect: string | undefined) {
+  return effect === 'Burst' || effect === 'Torch'
+}
+
+// Reach is only available to Player and NPC objects.
+function areaEffectsFor(objectType: string | undefined): readonly typeof AREA_EFFECTS[number][] {
+  return objectType === 'player' || objectType === 'npc' ? AREA_EFFECTS : AREA_EFFECTS.filter((effect) => effect !== 'Reach')
+}
 const DISPLAY_AREA_STYLES = ['fill', '75', '50', '25', 'outline'] as const
 const DISPLAY_OBJECT_STYLES = DISPLAY_AREA_STYLES
 const DISPLAY_GRID_STYLES = ['full', 'outline', 'corners', 'off'] as const
@@ -136,20 +146,56 @@ function uniformEdges(count: number, size: number) {
   return Array.from({ length: count + 1 }, (_, index) => index * size)
 }
 
-// Cells widen linearly with distance from the display's horizontal center, reaching
-// (100 + stretch)% of the center width at the maximum width's left and right edges.
-// Must match gridColumnCount in server.js.
-function gridColumnCount(maxWidth: number, cellWidth: number, stretch: number) {
-  if (stretch === 0) return Math.floor(maxWidth / cellWidth)
-  const k = stretch / 100
-  return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
+function isStretchCurve(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0.1 && value <= 3
 }
 
-function stretchedColumnEdges(maxWidth: number, cellWidth: number, stretch: number, columns: number) {
+// Cells widen with distance d from the display's horizontal center: a cell's width is
+// cellWidth × (1 + stretch% × (d / halfWidth) ^ curve), reaching (100 + stretch)% at the
+// maximum width's left and right edges. Curve 1 is linear; below 1 the stretch builds
+// faster near the center and levels off toward the edges.
+// Must match gridColumnCount in server.js.
+function gridColumnCount(maxWidth: number, cellWidth: number, stretch: number, curve = 1) {
+  if (stretch === 0) return Math.floor(maxWidth / cellWidth)
+  const k = stretch / 100
+  if (curve === 1) return Math.floor(maxWidth * Math.log1p(k) / (cellWidth * k))
+  // Simpson's rule for the integral of 1 / (1 + k u^curve) over u in [0, 1].
+  const steps = 2000
+  let sum = 0
+  for (let index = 0; index <= steps; index += 1) {
+    const weight = index === 0 || index === steps ? 1 : index % 2 ? 4 : 2
+    sum += weight / (1 + k * Math.pow(index / steps, curve))
+  }
+  return Math.floor(maxWidth * (sum / (3 * steps)) / cellWidth)
+}
+
+function stretchedColumnEdges(maxWidth: number, cellWidth: number, stretch: number, columns: number, curve = 1) {
   if (stretch === 0) return uniformEdges(columns, cellWidth)
   const k = stretch / 100
   const half = maxWidth / 2
-  const offset = (cells: number) => Math.sign(cells) * half / k * Math.expm1(Math.abs(cells) * cellWidth * k / half)
+  let offset: (cells: number) => number
+  if (curve === 1) {
+    offset = (cells) => Math.sign(cells) * half / k * Math.expm1(Math.abs(cells) * cellWidth * k / half)
+  } else {
+    // Integrate dx/dcell = cellWidth × (1 + k (x / half)^curve) outward from the center with RK4,
+    // recording the position at every half cell.
+    const width = (x: number) => cellWidth * (1 + k * Math.pow(Math.max(0, x) / half, curve))
+    const stepsPerHalfCell = 8
+    const step = 0.5 / stepsPerHalfCell
+    const halfCellOffsets = [0]
+    let x = 0
+    for (let halfCell = 1; halfCell <= columns; halfCell += 1) {
+      for (let index = 0; index < stepsPerHalfCell; index += 1) {
+        const a = width(x)
+        const b = width(x + step * a / 2)
+        const c = width(x + step * b / 2)
+        const d = width(x + step * c)
+        x += step * (a + 2 * b + 2 * c + d) / 6
+      }
+      halfCellOffsets.push(x)
+    }
+    offset = (cells) => Math.sign(cells) * halfCellOffsets[Math.round(Math.abs(cells) * 2)]
+  }
   const center = offset(columns / 2)
   return Array.from({ length: columns + 1 }, (_, index) => Math.round(center + offset(index - columns / 2)))
 }
@@ -180,9 +226,10 @@ function displayGrid(session: EditorSession): GridDimensions {
   const { cellWidth, cellHeight } = session
   const maxWidth = session.gridWidth ?? CANVAS_WIDTH
   const stretch = session.displayCellStretch ?? 0
-  const columns = gridColumnCount(maxWidth, cellWidth, stretch)
+  const curve = session.displayCellStretchCurve ?? 1
+  const columns = gridColumnCount(maxWidth, cellWidth, stretch, curve)
   const rows = Math.floor((session.gridHeight ?? CANVAS_HEIGHT) / cellHeight)
-  const columnEdges = stretchedColumnEdges(maxWidth, cellWidth, stretch, columns)
+  const columnEdges = stretchedColumnEdges(maxWidth, cellWidth, stretch, columns, curve)
   const rowEdges = uniformEdges(rows, cellHeight)
   return { columns, rows, columnEdges, rowEdges, width: columnEdges[columns], height: rowEdges[rows] }
 }
@@ -350,7 +397,7 @@ function GridCanvas({
   showLabels?: boolean
   cellColors?: Record<string, string[]>
   objectOpacity?: number
-  areaColors?: Record<string, string[]>
+  areaColors?: Record<string, AreaFill[]>
   areaOpacity?: number
   cellEdges?: Record<string, CellEdges>
   reachCells?: Record<string, string[]>
@@ -430,7 +477,7 @@ function GridCanvas({
                   style={areaFill?.length && areaOpacity > 0
                     ? { backgroundImage: [
                       ...(objectFill?.length ? [colorBands(objectFill)] : []),
-                      colorBands(areaFill.map((color) => transparentColor(color, areaOpacity))),
+                      colorBands(areaFill.map(({ color, opacity }) => transparentColor(color, areaOpacity * opacity))),
                     ].join(', ') }
                     : objectFill?.length === 1
                     ? { backgroundColor: objectFill[0] }
@@ -503,7 +550,7 @@ function DenseGridCanvas({
   showLabels: boolean
   cellColors: Record<string, string[]>
   objectOpacity: number
-  areaColors: Record<string, string[]>
+  areaColors: Record<string, AreaFill[]>
   areaOpacity: number
   cellEdges: Record<string, CellEdges>
   reachCells: Record<string, string[]>
@@ -557,8 +604,15 @@ function DenseGridCanvas({
           })
         }
       }
-      context.globalAlpha = areaOpacity
-      fillBands(areaColors)
+      for (const [key, fills] of Object.entries(areaColors)) {
+        const box = keyBox(key)
+        if (!box) continue
+        fills.forEach(({ color, opacity }, index) => {
+          context.globalAlpha = areaOpacity * opacity
+          context.fillStyle = color
+          context.fillRect(box.x + index * box.w / fills.length, box.y, box.w / fills.length, box.h)
+        })
+      }
       context.globalAlpha = objectOpacity
       fillBands(cellColors)
       context.globalAlpha = 1
@@ -755,8 +809,6 @@ type ObjectItem = {
   objectType?: typeof OBJECT_TYPES[number]
   visible?: boolean
   distance?: number
-  reach?: boolean
-  reachDistance?: number
   areaEffect?: typeof AREA_EFFECTS[number]
   size?: typeof OBJECT_SIZES[number]
   burstCorner?: typeof BURST_CORNERS[number]['value']
@@ -882,6 +934,7 @@ type EditorSession = SessionSummary & {
   gridWidth?: number
   gridHeight?: number
   displayCellStretch?: number
+  displayCellStretchCurve?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
@@ -902,6 +955,7 @@ type SessionChanges = {
   gridWidth?: number
   gridHeight?: number
   displayCellStretch?: number
+  displayCellStretchCurve?: number
   displayGridStyle?: DisplayGridStyle
   displayGridColor?: string
   displayGridLineWidth?: number
@@ -949,7 +1003,7 @@ function getCellColors(items: EditorItem[], grid: GridDimensions, displayOnly = 
   const { columns, rows } = gridCounts(grid)
   if (displayObjectStyle === 'outline') return {}
   return items.reduce<Record<string, string[]>>((colors, item) => {
-    if (item.type === 'object' && item.position && item.areaEffect !== 'Burst'
+    if (item.type === 'object' && item.position && !isBurstArea(item.areaEffect)
       && (!displayOnly || item.visible !== false)) {
       const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
       for (let row = item.position.row; row < Math.min(item.position.row + size, rows); row += 1) {
@@ -980,7 +1034,7 @@ function getBurstMarkers(items: EditorItem[], grid: GridDimensions, displayOnly 
   const markers: Record<string, BurstMarker[]> = {}
   if (columns === 0 || rows === 0) return markers
   for (const item of items) {
-    if (item.type !== 'object' || !item.position || item.areaEffect !== 'Burst' || (displayOnly && item.visible === false)) continue
+    if (item.type !== 'object' || !item.position || !isBurstArea(item.areaEffect) || (displayOnly && item.visible === false)) continue
     const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
     const corner = item.burstCorner ?? 'top-left'
     const column = item.position.column + (corner.endsWith('right') ? size : 0)
@@ -1002,10 +1056,12 @@ function getBurstMarkers(items: EditorItem[], grid: GridDimensions, displayOnly 
   return markers
 }
 
+type AreaFill = { color: string, opacity: number }
+
 function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly = false, outlineObjects = false, fillAreas = false) {
   const { columns, rows } = gridCounts(grid)
   const edges: Record<string, CellEdges> = {}
-  const fills: Record<string, string[]> = {}
+  const fills: Record<string, AreaFill[]> = {}
 
   const addOutline = (
     firstRow: number, lastRow: number, firstColumn: number, lastColumn: number,
@@ -1048,7 +1104,8 @@ function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly 
     const inFootprint = (row: number, column: number) => (
       row >= originRow && row < originRow + size && column >= originColumn && column < originColumn + size
     )
-    if (areaEffect === 'Off') {
+    // Reach is drawn as hatching by getReachGeometry.
+    if (areaEffect === 'Off' || areaEffect === 'Reach') {
       if (outlineObjects) addOutline(originRow, originRow + size - 1, originColumn, originColumn + size - 1, inFootprint, item.color)
       continue
     }
@@ -1057,7 +1114,8 @@ function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly 
     const coneColumn = originColumn + (orientation?.corner.endsWith('right') ? size : 0)
     const coneRow = originRow + (orientation?.corner.startsWith('bottom') ? size : 0)
     const lineCells = areaEffect === 'Line' ? getLineCells(item, grid, item.position, size) : null
-    const inArea = (row: number, column: number) => {
+    const burst = isBurstArea(areaEffect)
+    const inArea = (radius: number) => (row: number, column: number) => {
       if (lineCells) return lineCells.has(`${row}-${column}`)
       if (direction) {
         const dx = column < coneColumn ? coneColumn - column : column - coneColumn + 1
@@ -1071,29 +1129,35 @@ function getAreaGeometry(items: EditorItem[], grid: GridDimensions, displayOnly 
         const lateral = direction.dx !== 0 ? dy : dx
         return lateral <= forward && forward + Math.floor(lateral / 2) <= radius
       }
-      const dx = areaEffect === 'Burst'
+      const dx = burst
         ? (column < burstColumn ? burstColumn - column : column - burstColumn + 1)
         : Math.max(originColumn - column, 0, column - (originColumn + size - 1))
-      const dy = areaEffect === 'Burst'
+      const dy = burst
         ? (row < burstRow ? burstRow - row : row - burstRow + 1)
         : Math.max(originRow - row, 0, row - (originRow + size - 1))
       // Every second diagonal costs an extra 5-foot cell.
       return Math.max(dx, dy) + Math.floor(Math.min(dx, dy) / 2) <= radius
     }
 
-    const firstRow = areaEffect === 'Burst' ? burstRow - radius : originRow - radius
-    const lastRow = areaEffect === 'Burst' ? burstRow + radius - 1 : originRow + size - 1 + radius
-    const firstColumn = areaEffect === 'Burst' ? burstColumn - radius : originColumn - radius
-    const lastColumn = areaEffect === 'Burst' ? burstColumn + radius - 1 : originColumn + size - 1 + radius
-    const addFill = fillAreas ? (row: number, column: number) => {
-      if (areaEffect !== 'Burst' && inFootprint(row, column)) return
+    const filled = new Set<string>()
+    const addFill = (opacity: number) => fillAreas ? (row: number, column: number) => {
+      if (!burst && inFootprint(row, column)) return
       const key = `${row}-${column}`
+      if (filled.has(key)) return
+      filled.add(key)
       if (!fills[key]) fills[key] = []
-      fills[key].push(item.color)
+      fills[key].push({ color: item.color, opacity })
     } : undefined
-    addOutline(firstRow, lastRow, firstColumn, lastColumn, inArea, item.color,
-      areaEffect === 'Line' || areaEffect === 'Cone' ? inFootprint : undefined, addFill)
-    if (areaEffect !== 'Burst') {
+    // A Torch's outer ring fills at half the inner area's opacity; inner cells are not shaded twice.
+    for (const ringRadius of areaEffect === 'Torch' ? [radius, radius * 2] : [radius]) {
+      const firstRow = burst ? burstRow - ringRadius : originRow - ringRadius
+      const lastRow = burst ? burstRow + ringRadius - 1 : originRow + size - 1 + ringRadius
+      const firstColumn = burst ? burstColumn - ringRadius : originColumn - ringRadius
+      const lastColumn = burst ? burstColumn + ringRadius - 1 : originColumn + size - 1 + ringRadius
+      addOutline(firstRow, lastRow, firstColumn, lastColumn, inArea(ringRadius), item.color,
+        areaEffect === 'Line' || areaEffect === 'Cone' ? inFootprint : undefined, addFill(ringRadius === radius ? 1 : 0.5))
+    }
+    if (!burst) {
       addOutline(originRow, originRow + size - 1, originColumn, originColumn + size - 1, inFootprint, item.color)
     }
   }
@@ -1104,10 +1168,10 @@ function getReachGeometry(items: EditorItem[], grid: GridDimensions, displayOnly
   const { columns, rows } = gridCounts(grid)
   const reaches: Record<string, string[]> = {}
   for (const item of items) {
-    if (item.type !== 'object' || item.reach !== true || !item.position || (displayOnly && item.visible === false)) continue
+    if (item.type !== 'object' || item.areaEffect !== 'Reach' || !item.position || (displayOnly && item.visible === false)) continue
     const { column: originColumn, row: originRow } = item.position
     const size = OBJECT_SIZE_CELLS[item.size ?? 'S/M']
-    const radius = (item.reachDistance ?? 5) / 5
+    const radius = (item.distance ?? 5) / 5
     const inFootprint = (row: number, column: number) => (
       row >= originRow && row < originRow + size && column >= originColumn && column < originColumn + size
     )
@@ -1141,13 +1205,14 @@ function cellLabel(column: number, row: number) {
   return `${column + 1}${rowLabel(row)}`
 }
 
-function NumericGridControl({ id, label, value, validate, onChange, unit = 'px' }: {
+function NumericGridControl({ id, label, value, validate, onChange, unit = 'px', step = 1 }: {
   id: string
   label: string
   value: number
   validate: (value: number) => string | null
   onChange: (value: number) => void
   unit?: string
+  step?: number
 }) {
   const [draft, setDraft] = useState(String(value))
   const [error, setError] = useState<string | null>(null)
@@ -1161,8 +1226,8 @@ function NumericGridControl({ id, label, value, validate, onChange, unit = 'px' 
   }
   return (
     <div className="object-property-control">
-      <label htmlFor={id}>{label} ({unit})</label>
-      <input id={id} type="number" step={1} value={draft} aria-invalid={Boolean(error)}
+      <label htmlFor={id}>{label}{unit && ` (${unit})`}</label>
+      <input id={id} type="number" step={step} value={draft} aria-invalid={Boolean(error)}
         aria-describedby={error ? `${id}-error` : undefined}
         onChange={(event) => setDraft(event.currentTarget.value)}
         onBlur={commit}
@@ -1346,6 +1411,10 @@ function GridProperties({
         <NumericGridControl id="display-cell-stretch" label="Edge cell stretch" unit="%" value={session.displayCellStretch ?? 0}
           validate={(value) => Number.isInteger(value) && value >= 0 && value <= 100 ? null : 'Enter a whole number from 0 to 100.'}
           onChange={(value) => onUpdate({ displayCellStretch: value })} />
+        <NumericGridControl id="display-cell-stretch-curve" label="Stretch curve" unit="" step={0.05}
+          value={session.displayCellStretchCurve ?? 1}
+          validate={(value) => isStretchCurve(value) ? null : 'Enter a number from 0.1 to 3 (1 is linear).'}
+          onChange={(value) => onUpdate({ displayCellStretchCurve: value })} />
         <div className="object-property-control">
           <label htmlFor="display-object-style">Objects on display</label>
           <select
@@ -1578,13 +1647,11 @@ function ObjectProperties({
   canChangeObjectType: boolean
   onRename: (id: string, name: string) => void
   onColorChange: (id: string, color: string) => void
-  onPropertiesChange: (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'reach' | 'reachDistance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => void
+  onPropertiesChange: (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => void
 }) {
   const [isPaletteOpen, setIsPaletteOpen] = useState(false)
   const [distanceInput, setDistanceInput] = useState(String(item.distance ?? 5))
   const [distanceError, setDistanceError] = useState(false)
-  const [reachDistanceInput, setReachDistanceInput] = useState(String(item.reachDistance ?? 5))
-  const [reachDistanceError, setReachDistanceError] = useState(false)
   const colorButtonRef = useRef<HTMLButtonElement>(null)
   const lineTemplates = useMemo(
     () => item.areaEffect === 'Line' ? getLineTemplates(item.distance ?? 5, grid) : [],
@@ -1623,15 +1690,9 @@ function ObjectProperties({
               onChange={(event) => {
                 const objectType = OBJECT_TYPES.find((option) => option === event.currentTarget.value)
                 if (!objectType) throw new Error('Invalid object type')
-                if (objectType === 'item') {
-                  onPropertiesChange(item.id, { objectType, reach: undefined, reachDistance: undefined })
-                } else {
-                  onPropertiesChange(item.id, {
-                    objectType,
-                    reach: item.reach ?? false,
-                    reachDistance: item.reachDistance ?? 5,
-                  })
-                }
+                onPropertiesChange(item.id, objectType === 'item' && item.areaEffect === 'Reach'
+                  ? { objectType, areaEffect: 'Off' }
+                  : { objectType })
               }}
             >
               <option value="item">Item</option>
@@ -1729,7 +1790,7 @@ function ObjectProperties({
           {distanceError && <span id="distance-error" className="property-error" role="alert">Enter a multiple of 5, at least 5.</span>}
         </div>
         <div className="area-effect-options" role="group" aria-label="Area of effect type">
-          {AREA_EFFECTS.map((effect) => (
+          {areaEffectsFor(item.objectType).map((effect) => (
             <label key={effect}>
               <input
                 className="visually-hidden"
@@ -1743,9 +1804,9 @@ function ObjectProperties({
             </label>
           ))}
         </div>
-        {item.areaEffect === 'Burst' && (
+        {isBurstArea(item.areaEffect) && (
           <fieldset className="area-effect-control">
-            <legend>Burst corner</legend>
+            <legend>{item.areaEffect} corner</legend>
             <div className="area-effect-options burst-corner-options">
               {BURST_CORNERS.map((corner) => (
                 <label key={corner.value}>
@@ -1778,41 +1839,6 @@ function ObjectProperties({
           />
         )}
       </fieldset>
-      {(item.objectType === 'player' || item.objectType === 'npc') && (
-        <fieldset className="property-section reach-section">
-          <legend>Reach</legend>
-          <label className="reach-toggle" htmlFor="reach-enabled">
-            Reach enabled
-            <input
-              id="reach-enabled"
-              type="checkbox"
-              checked={item.reach ?? false}
-              onChange={(event) => onPropertiesChange(item.id, { reach: event.currentTarget.checked })}
-            />
-          </label>
-          <div className="object-property-control">
-            <label htmlFor="reach-distance">Reach distance</label>
-            <input
-              id="reach-distance"
-              type="number"
-              min={5}
-              step={5}
-              value={reachDistanceInput}
-              aria-invalid={reachDistanceError}
-              aria-describedby={reachDistanceError ? 'reach-distance-error' : undefined}
-              onChange={(event) => {
-                const value = event.currentTarget.value
-                const distance = event.currentTarget.valueAsNumber
-                const valid = Number.isFinite(distance) && distance >= 5 && distance % 5 === 0
-                setReachDistanceInput(value)
-                setReachDistanceError(!valid)
-                if (valid) onPropertiesChange(item.id, { reachDistance: distance })
-              }}
-            />
-            {reachDistanceError && <span id="reach-distance-error" className="property-error" role="alert">Enter a multiple of 5, at least 5.</span>}
-          </div>
-        </fieldset>
-      )}
     </div>
   )
 }
@@ -1918,8 +1944,9 @@ function EditorPage({
       if (selectedItem?.type === 'object') {
         if (event.key === 'Insert') {
           event.preventDefault()
-          const index = AREA_EFFECTS.indexOf(selectedItem.areaEffect ?? 'Off')
-          const areaEffect = AREA_EFFECTS[(index + 1) % AREA_EFFECTS.length]
+          const effects = areaEffectsFor(selectedItem.objectType)
+          const index = effects.indexOf(selectedItem.areaEffect ?? 'Off')
+          const areaEffect = effects[(index + 1) % effects.length]
           onUpdate({ items: items.map((item) => item.id === selectedItem.id ? { ...selectedItem, areaEffect } : item) })
           return
         }
@@ -2005,7 +2032,7 @@ function EditorPage({
     )) })
   }
 
-  const changeObjectProperties = (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'reach' | 'reachDistance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => {
+  const changeObjectProperties = (id: string, changes: Pick<ObjectItem, 'objectType' | 'distance' | 'areaEffect' | 'size' | 'burstCorner' | 'coneDirection' | 'coneCorner' | 'lineAngle'>) => {
     onUpdate({ items: items.map((item) => (
       item.id === id && item.type === 'object' ? { ...item, ...changes } : item
     )) })
@@ -2218,16 +2245,30 @@ function ControllerPage({ session, isBusy, onUpdate }: { session: EditorSession,
     onUpdate({ items: session.items.map((item) => item.id === selectedItem.id && item.type === 'object' ? { ...item, ...changes } : item) })
   }
   const areaEffect = selectedItem?.areaEffect ?? 'Off'
+  const changeType = () => {
+    const effects = areaEffectsFor(selectedItem?.objectType)
+    updateSelected({ areaEffect: effects[(effects.indexOf(areaEffect) + 1) % effects.length] })
+  }
   const distance = selectedItem?.distance ?? 5
-  const canRotate = areaEffect === 'Cone' || areaEffect === 'Line' || areaEffect === 'Burst'
+  const setDistance = (value: number) => updateSelected({ distance: value })
+  const canRotate = areaEffect === 'Cone' || areaEffect === 'Line' || isBurstArea(areaEffect)
   const burstCorner = selectedItem?.burstCorner ?? 'top-left'
   const rotate = (step: number) => {
     if (!selectedItem) return
-    if (areaEffect !== 'Burst') return updateSelected(rotationChanges(selectedItem, grid, step))
+    if (!isBurstArea(areaEffect)) return updateSelected(rotationChanges(selectedItem, grid, step))
     const clockwise = ['top-left', 'top-right', 'bottom-right', 'bottom-left'] as const
     updateSelected({ burstCorner: clockwise[(clockwise.indexOf(burstCorner) + step + clockwise.length) % clockwise.length] })
   }
   const isHidden = selectedItem?.visible === false
+  const arrowRef = useRef<HTMLButtonElement | null>(null)
+  const [arrowSize, setArrowSize] = useState<number>()
+  useEffect(() => {
+    const arrow = arrowRef.current
+    if (!arrow) return
+    const observer = new ResizeObserver(() => setArrowSize(arrow.getBoundingClientRect().width))
+    observer.observe(arrow)
+    return () => observer.disconnect()
+  }, [])
   const icon = (path: string) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>
   const directions = [
     { label: 'Up', dx: 0, dy: -1, area: 'up', path: 'M12 5v14M5 12l7-7 7 7' },
@@ -2253,23 +2294,23 @@ function ControllerPage({ session, isBusy, onUpdate }: { session: EditorSession,
             <span className="controller-aoe-label">Area of effect</span>
             <span className="controller-aoe-type">{selectedItem ? areaEffect : '—'}</span>
             {selectedItem && areaEffect !== 'Off' && <span className="controller-aoe-distance">{distance} ft</span>}
-            {selectedItem && areaEffect === 'Burst' && (
+            {selectedItem && isBurstArea(areaEffect) && (
               <span className="controller-aoe-distance">{BURST_CORNERS.find((corner) => corner.value === burstCorner)?.label}</span>
             )}
           </p>
-          <button className="controller-aoe-button" type="button" disabled={!selectedItem}
-            onClick={() => updateSelected({ areaEffect: AREA_EFFECTS[(AREA_EFFECTS.indexOf(areaEffect) + 1) % AREA_EFFECTS.length] })}>
+          <button className="controller-aoe-button" type="button" disabled={!selectedItem} onClick={changeType}
+            style={arrowSize ? { width: arrowSize, height: arrowSize, fontSize: Math.min(22, Math.max(11, arrowSize * 0.2)) } : undefined}>
             Change type
           </button>
         </div>
         <div className="controller-grid-area">
           <div className="controller-grid">
-            <button className="controller-button" type="button" style={{ gridArea: 'minus' }} aria-label="Decrease distance" title="Decrease distance"
-              disabled={!selectedItem || areaEffect === 'Off' || distance <= 5} onClick={() => updateSelected({ distance: distance - 5 })}>
+            <button ref={arrowRef} className="controller-button" type="button" style={{ gridArea: 'minus' }} aria-label="Decrease distance" title="Decrease distance"
+              disabled={!selectedItem || areaEffect === 'Off' || distance <= 5} onClick={() => setDistance(distance - 5)}>
               {icon('M5 12h14')}
             </button>
             <button className="controller-button" type="button" style={{ gridArea: 'plus' }} aria-label="Increase distance" title="Increase distance"
-              disabled={!selectedItem || areaEffect === 'Off'} onClick={() => updateSelected({ distance: distance + 5 })}>
+              disabled={!selectedItem || areaEffect === 'Off'} onClick={() => setDistance(distance + 5)}>
               {icon('M5 12h14M12 5v14')}
             </button>
             {directions.map(({ label, dx, dy, area, path }) => {
@@ -2317,6 +2358,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
   const saveQueue = useRef<Promise<void>>(Promise.resolve())
   const saveTimer = useRef<number | null>(null)
   const revisionRef = useRef(0)
+  const savedRevisionRef = useRef(0)
   const [revision, setRevision] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [isSwitching, setIsSwitching] = useState(false)
@@ -2334,6 +2376,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
         body: JSON.stringify({
           name: session.name, cellWidth: session.cellWidth, cellHeight: session.cellHeight, items: session.items,
           gridWidth: session.gridWidth, gridHeight: session.gridHeight, displayCellStretch: session.displayCellStretch,
+          displayCellStretchCurve: session.displayCellStretchCurve,
           displayObjectStyle: session.displayObjectStyle, displayAreaStyle: session.displayAreaStyle, displayGridStyle: session.displayGridStyle,
           displayGridColor: session.displayGridColor, displayGridLineWidth: session.displayGridLineWidth,
           displayOutlineLineWidth: session.displayOutlineLineWidth,
@@ -2415,13 +2458,16 @@ function EditorApp({ playersView }: { playersView: boolean }) {
   }
 
   useEffect(() => {
-    if (!activeSession || isLoading || isSwitching || revision === 0) return
+    if (!activeSession || isLoading || isSwitching || revision === savedRevisionRef.current) return
     const sessionSnapshot = activeSession
     const sessionRevision = revision
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = null
       setSaveStatus('Saving…')
       void enqueueSave(sessionSnapshot).then(() => {
+        if (activeSessionRef.current?.id === sessionSnapshot.id) {
+          savedRevisionRef.current = Math.max(savedRevisionRef.current, sessionRevision)
+        }
         if (activeSessionRef.current?.id === sessionSnapshot.id && revisionRef.current === sessionRevision) {
           setSaveStatus('Saved')
           setErrorMessage(null)
@@ -2441,6 +2487,30 @@ function EditorApp({ playersView }: { playersView: boolean }) {
     }
   }, [activeSession, enqueueSave, isLoading, isSwitching, revision])
 
+  const activeSessionId = activeSession?.id
+  useEffect(() => {
+    if (!activeSessionId || isLoading) return
+    // Pick up changes saved from other pages (for example the controller) when there are no local edits pending.
+    const events = new EventSource(`/api/sessions/${encodeURIComponent(activeSessionId)}/events`)
+    events.onmessage = (event) => {
+      let remote: EditorSession
+      try {
+        remote = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      const current = activeSessionRef.current
+      if (!current || remote.id !== current.id || remote.updatedAt === current.updatedAt) return
+      if (revisionRef.current !== savedRevisionRef.current || saveTimer.current !== null) return
+      activeSessionRef.current = remote
+      setActiveSession(remote)
+      setSessions((currentSessions) => currentSessions.map((session) => (
+        session.id === remote.id ? { ...session, name: remote.name, updatedAt: remote.updatedAt } : session
+      )))
+    }
+    return () => events.close()
+  }, [activeSessionId, isLoading])
+
   const flushActiveSession = async () => {
     const currentSession = activeSessionRef.current
     if (!currentSession) return
@@ -2450,8 +2520,12 @@ function EditorApp({ playersView }: { playersView: boolean }) {
     }
     setSaveStatus('Saving…')
     try {
+      const flushedRevision = revisionRef.current
       await enqueueSave(currentSession)
-      if (activeSessionRef.current?.id === currentSession.id) setSaveStatus('Saved')
+      if (activeSessionRef.current?.id === currentSession.id) {
+        savedRevisionRef.current = Math.max(savedRevisionRef.current, flushedRevision)
+        setSaveStatus('Saved')
+      }
     } catch (error) {
       setSaveStatus('Save failed')
       throw error
@@ -2486,6 +2560,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
       activeSessionRef.current = session
       setActiveSession(session)
       revisionRef.current = 0
+      savedRevisionRef.current = 0
       setRevision(0)
       setSaveStatus('Saved')
     } catch (error) {
@@ -2513,6 +2588,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
       activeSessionRef.current = session
       setActiveSession(session)
       revisionRef.current = 0
+      savedRevisionRef.current = 0
       setRevision(0)
       setSaveStatus('Saved')
     } catch (error) {
@@ -2542,6 +2618,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
       activeSessionRef.current = session
       setActiveSession(session)
       revisionRef.current = 0
+      savedRevisionRef.current = 0
       setRevision(0)
       setSaveStatus('Saved')
       try {
@@ -2603,6 +2680,7 @@ function EditorApp({ playersView }: { playersView: boolean }) {
       activeSessionRef.current = result.session
       setActiveSession(result.session)
       revisionRef.current = 0
+      savedRevisionRef.current = 0
       setRevision(0)
       setSaveStatus('Saved')
       try {
@@ -2760,6 +2838,7 @@ function DisplayApp() {
         || !('cellHeight' in loaded) || !isCellSize(loaded.cellHeight)
         || ('displayCellStretch' in loaded && (typeof loaded.displayCellStretch !== 'number'
           || !Number.isInteger(loaded.displayCellStretch) || loaded.displayCellStretch < 0 || loaded.displayCellStretch > 100))
+        || ('displayCellStretchCurve' in loaded && !isStretchCurve(loaded.displayCellStretchCurve))
         || !('items' in loaded) || !Array.isArray(loaded.items)
         || ('displayObjectStyle' in loaded && !DISPLAY_OBJECT_STYLES.some((style) => style === loaded.displayObjectStyle))
         || ('displayAreaStyle' in loaded && !DISPLAY_AREA_STYLES.some((style) => style === loaded.displayAreaStyle))
